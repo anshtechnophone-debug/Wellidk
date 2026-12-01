@@ -67,6 +67,9 @@ class MusicPlugin:
         self.progress_tasks = {}
         self.locks = defaultdict(asyncio.Lock)
         self._intentional_leave_until = {}
+        # Cache channel membership to avoid a Telegram API lookup on every button tap.
+        self._membership_cache = {}
+        self._membership_notice_at = {}
         self.search_cache = defaultdict(dict)
         self.http: aiohttp.ClientSession | None = None
         self._started = False
@@ -165,14 +168,32 @@ class MusicPlugin:
         ]}
 
     async def _is_channel_member(self, user_id: int) -> bool:
+        now = time.monotonic()
+        cached = self._membership_cache.get(user_id)
+        if cached and cached[0] > now:
+            return cached[1]
+
         try:
             member = await self.bot.get_chat_member(self.channel, user_id)
-            return member.status in {
-                ChatMemberStatus.OWNER, ChatMemberStatus.ADMINISTRATOR,
-                ChatMemberStatus.MEMBER,
-            } or bool(getattr(member, "is_member", False))
+            is_member = (
+                member.status in {
+                    ChatMemberStatus.OWNER, ChatMemberStatus.ADMINISTRATOR,
+                    ChatMemberStatus.MEMBER,
+                } or bool(getattr(member, "is_member", False))
+            )
+            # Positive checks remain valid for 10 minutes; negative checks are
+            # kept briefly so repeated taps cannot hammer Telegram's API.
+            self._membership_cache[user_id] = (
+                now + (600 if is_member else 20), is_member
+            )
+            return is_member
         except Exception:
-            log.exception("Could not verify music channel membership for user %s", user_id)
+            # Do not cache API failures: a transient Telegram error must not
+            # lock a real channel member out for the cache duration.
+            log.warning(
+                "Could not verify music channel membership for user %s",
+                user_id, exc_info=True,
+            )
             return False
 
     async def _require_membership(self, update: Update) -> bool:
@@ -811,7 +832,14 @@ class MusicPlugin:
                 await self._play_next(chat_id)
 
     async def _callback_notice(self, query, text: str) -> None:
-        """Show follow-up feedback in chat after the callback has been acknowledged."""
+        """Show callback feedback, throttling repeated channel-gate notices."""
+        if text.startswith("Join @xyronschannel"):
+            chat_id = query.message.chat_id if query.message else 0
+            key = (chat_id, query.from_user.id)
+            now = time.monotonic()
+            if now - self._membership_notice_at.get(key, 0) < 30:
+                return
+            self._membership_notice_at[key] = now
         try:
             if query.message:
                 await query.message.reply_text(text)
