@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 import logging
 import secrets
 import time
@@ -73,6 +74,8 @@ class MusicPlugin:
         self.search_cache = defaultdict(dict)
         self.http: aiohttp.ClientSession | None = None
         self._started = False
+        self.disabled_chats: set[int] = set()
+        self._chat_settings_lock = asyncio.Lock()
         self.calls.on_update(call_filters.stream_end())(self._on_stream_end)
         self.calls.on_update(
             call_filters.chat_update(ChatUpdate.Status.LEFT_CALL)
@@ -81,6 +84,7 @@ class MusicPlugin:
     async def start(self):
         if self._started:
             return
+        await self._load_chat_settings()
         self.http = aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=45),
             connector=aiohttp.TCPConnector(limit=30, ttl_dns_cache=300, keepalive_timeout=30),
@@ -132,6 +136,74 @@ class MusicPlugin:
 
     def is_active(self, chat_id: int) -> bool:
         return bool(self.players.get(chat_id) or self.queues.get(chat_id))
+
+    def _chat_settings_path(self) -> Path:
+        return self.data_dir / "chat_settings.json"
+
+    async def _load_chat_settings(self) -> None:
+        path = self._chat_settings_path()
+        try:
+            raw = await asyncio.to_thread(path.read_text, encoding="utf-8")
+            data = json.loads(raw)
+            self.disabled_chats = {int(chat_id) for chat_id in data.get("music_disabled_chats", [])}
+        except FileNotFoundError:
+            self.disabled_chats = set()
+        except Exception:
+            log.exception("Could not load per-group music settings")
+            raise
+
+    async def _save_chat_settings(self) -> None:
+        path = self._chat_settings_path()
+        payload = json.dumps({"music_disabled_chats": sorted(self.disabled_chats)}, ensure_ascii=False, indent=2)
+        def write():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_suffix(".json.tmp")
+            temporary.write_text(payload + "\\n", encoding="utf-8")
+            temporary.replace(path)
+        await asyncio.to_thread(write)
+
+    def is_music_enabled(self, chat_id: int) -> bool:
+        return int(chat_id) not in self.disabled_chats
+
+    async def _music_enabled_for_update(self, update: Update) -> bool:
+        chat = update.effective_chat
+        return bool(chat and (chat.type == Chat.PRIVATE or self.is_music_enabled(chat.id)))
+
+    async def _set_music_command(self, update: Update, enabled: bool) -> None:
+        chat, user = update.effective_chat, update.effective_user
+        if not chat or chat.type not in {Chat.GROUP, Chat.SUPERGROUP} or not user or int(user.id) != self.owner_id:
+            return
+        chat_id = int(chat.id)
+        async with self._chat_settings_lock:
+            if enabled:
+                self.disabled_chats.discard(chat_id)
+            else:
+                self.disabled_chats.add(chat_id)
+            await self._save_chat_settings()
+        if enabled:
+            return
+        await self._stop_progress(chat_id)
+        track = self.players.pop(chat_id, None)
+        self.queues[chat_id].clear()
+        self.starting_tracks.pop(chat_id, None)
+        self.playlist_sessions.pop(chat_id, None)
+        await self._cancel_track_stream(track)
+        try:
+            await self._leave_call(chat_id)
+        except Exception:
+            log.debug("Could not leave voice chat while disabling music in %s", chat_id, exc_info=True)
+        if track:
+            try:
+                await self._edit_player_card(chat_id, track["message_id"],
+                    "⏹ <b>Music has been disabled in this group.</b>", with_keyboard=False)
+            except Exception:
+                log.debug("Could not update player card after disabling music", exc_info=True)
+
+    async def offmusic_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        await self._set_music_command(update, enabled=False)
+
+    async def onmusic_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        await self._set_music_command(update, enabled=True)
 
     async def _api(self, method: str, payload: dict, photo=None):
         if not self.http or self.http.closed:
@@ -705,6 +777,7 @@ class MusicPlugin:
         return result
 
     async def my_playlist_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not await self._music_enabled_for_update(update): return
         if not await self._require_membership(update):
             return
         chat = update.effective_chat
@@ -850,7 +923,8 @@ class MusicPlugin:
         query = update.callback_query
         user = query.from_user
         # Acknowledge before membership, cache-channel, or playlist I/O.
-        await query.answer("Working…")
+        await query.answer()
+        if not self.is_music_enabled(query.message.chat_id): return
         if not await self._is_channel_member(user.id):
             await self._callback_notice(query, "Join @xyronschannel before using playlists.")
             return
@@ -967,6 +1041,7 @@ class MusicPlugin:
             await self._callback_notice(query, f"Playlist action failed: {type(exc).__name__}")
 
     async def play_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not await self._music_enabled_for_update(update): return
         message = update.effective_message
         if not await self._require_membership(update):
             return
@@ -1051,7 +1126,8 @@ class MusicPlugin:
         user = query.from_user
         # Membership verification and preference persistence can take longer than
         # Telegram's callback acknowledgement window.
-        await query.answer("Adding track…")
+        await query.answer()
+        if not self.is_music_enabled(query.message.chat_id): return
         if not await self._is_channel_member(user.id):
             await self._callback_notice(query, "Join @xyronschannel before selecting tracks.")
             try:
@@ -1085,7 +1161,8 @@ class MusicPlugin:
 
     async def player_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
-        await query.answer("Processing…")
+        await query.answer()
+        if not self.is_music_enabled(query.message.chat_id): return
         if not await self._is_channel_member(query.from_user.id):
             await self._callback_notice(query, "Join @xyronschannel before using music controls.")
             return
@@ -1207,6 +1284,7 @@ class MusicPlugin:
             await self._callback_notice(query, f"Action failed: {type(exc).__name__}")
 
     async def _control_command(self, update, action):
+        if not await self._music_enabled_for_update(update): return
         if await self._reject_control(update):
             return
         chat_id = update.effective_chat.id
@@ -1289,6 +1367,7 @@ class MusicPlugin:
         await self._control_command(update, "stop")
 
     async def queue_command(self, update, context):
+        if not await self._music_enabled_for_update(update): return
         if not await self._require_membership(update):
             return
         chat_id = update.effective_chat.id
@@ -1304,6 +1383,7 @@ class MusicPlugin:
         )
 
     async def np_command(self, update, context):
+        if not await self._music_enabled_for_update(update): return
         if not await self._require_membership(update):
             return
         track = self.players.get(update.effective_chat.id)
@@ -1320,6 +1400,7 @@ class MusicPlugin:
         )
 
     async def volume_command(self, update, context):
+        if not await self._music_enabled_for_update(update): return
         if await self._reject_control(update):
             return
         message = update.effective_message
@@ -1351,6 +1432,7 @@ class MusicPlugin:
             await message.reply_text(f"❌ Could not change volume: {type(exc).__name__}")
 
     async def music_help_command(self, update, context):
+        if not await self._music_enabled_for_update(update): return
         await update.effective_message.reply_text(
             "🎧 <b>XYRON MUSIC</b>\n\n"
             "• /play &lt;song name&gt; — play a song\n"
@@ -1416,6 +1498,8 @@ def register_music(application: Application):
     application.bot_data["music_plugin"] = plugin
     commands = {
         "play": plugin.play_command,
+        "offmusic": plugin.offmusic_command,
+        "onmusic": plugin.onmusic_command,
         "myplaylist": plugin.my_playlist_command,
         "pause": plugin.pause_command,
         "resume": plugin.resume_command,
