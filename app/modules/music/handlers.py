@@ -158,7 +158,7 @@ class MusicPlugin:
         def write():
             path.parent.mkdir(parents=True, exist_ok=True)
             temporary = path.with_suffix(".json.tmp")
-            temporary.write_text(payload + "\\n", encoding="utf-8")
+            temporary.write_text(payload + "\n", encoding="utf-8")
             temporary.replace(path)
         await asyncio.to_thread(write)
 
@@ -486,6 +486,8 @@ class MusicPlugin:
             await self.source.cleanup_playback_file(track.get("path"))
 
     async def _start_track(self, chat_id, track, status_message_id):
+        if not self.is_music_enabled(chat_id):
+            raise RuntimeError("Music is disabled in this group.")
         await self._ensure_player_in_group(
             chat_id, preferred_client=track.get("_music_client")
         )
@@ -540,7 +542,7 @@ class MusicPlugin:
 
     async def _play_next(self, chat_id, status_message_id=None):
         async with self.locks[chat_id]:
-            while self.queues[chat_id]:
+            while self.queues[chat_id] and self.is_music_enabled(chat_id):
                 track = self.queues[chat_id].popleft()
                 message_id = status_message_id or track.get("status_message_id")
                 if not message_id:
@@ -1068,6 +1070,8 @@ class MusicPlugin:
                     "🎵 I couldn't find that track. Try another song title or artist."
                 )
             await self.source.resolve_selected(selected)
+            if not self.is_music_enabled(chat_id):
+                return
             selected["requested_by"] = user.full_name if user else "Telegram user"
             selected["requested_by_username"] = (
                 f"@{user.username}" if user and user.username else ""
