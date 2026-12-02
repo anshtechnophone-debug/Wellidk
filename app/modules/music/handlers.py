@@ -495,6 +495,9 @@ class MusicPlugin:
         stream_task = stream.get("task")
         try:
             await self.calls.play(chat_id, stream["path"])
+            if not self.is_music_enabled(chat_id):
+                await self._leave_call(chat_id)
+                raise RuntimeError("Music was disabled while starting playback.")
         except BaseException:
             if stream_task:
                 await self._cancel_track_stream({"_stream_task": stream_task})
@@ -553,9 +556,12 @@ class MusicPlugin:
                     await self._start_track(chat_id, track, message_id)
                     return
                 except Exception:
-                    log.exception("Could not start queued music track")
                     failed_track = self.players.pop(chat_id, None)
                     await self._cancel_track_stream(failed_track)
+                    if not self.is_music_enabled(chat_id):
+                        status_message_id = None
+                        break
+                    log.exception("Could not start queued music track")
                     await self.bot.send_message(
                         chat_id,
                         f"⚠️ Could not start <b>{html.escape(str(track.get('name', 'track')))}</b>. "
@@ -1445,6 +1451,7 @@ class MusicPlugin:
             "• /skip — skip current track\n• /stop — stop and clear queue\n"
             "• /queue — show upcoming tracks\n• /np — show player card\n"
             "• /volume &lt;0-200&gt; — set volume\n"
+            "• /offmusic and /onmusic — owner-only, per-group music switch\n"
             "• /addaccount — connect a voice-player account (owner only)\n"
             "• /cancelaccount — cancel QR account linking (owner only)\n"
             "• /accounts — list connected accounts (owner only)\n\n"
