@@ -375,6 +375,51 @@ async def giveaway_text_handler(update: Update, context: ContextTypes.DEFAULT_TY
             await message.reply_text("🏁 This group's giveaway has ended.")
             return
         state = await _state(context, chat.id)
+        action = command.partition(" ")[2].strip()
+        if action == "reset":
+            if not context.application.bot_data["settings"].is_owner(user.id):
+                await message.reply_text("🔒 Only the XYRON owner can reset giveaway points.")
+                return
+            if not state:
+                await message.reply_text("There is no giveaway ranking in this group.")
+                return
+            for entry in state.get("members", {}).values():
+                if isinstance(entry, dict):
+                    entry["score"] = 0.0
+            await _save(context, chat.id, state)
+            await message.reply_text("✅ This group's giveaway points have been reset. Participants and giveaway status are unchanged.")
+            return
+        if action == "suspicious":
+            if not context.application.bot_data["settings"].is_owner(user.id):
+                await message.reply_text("🔒 Giveaway review is owner-only.")
+                return
+            flagged = [
+                (uid, data) for uid, data in state.get("members", {}).items()
+                if isinstance(data, dict) and int(data.get("risk", 0)) >= 20
+            ]
+            flagged.sort(key=lambda item: -int(item[1].get("risk", 0)))
+            if not flagged:
+                await message.reply_text("No participants currently meet the suspicious-activity review threshold.")
+                return
+            lines = ["🔎 GROUP GIVEAWAY REVIEW"]
+            for uid, data in flagged[:15]:
+                lines.append(
+                    f"\\n{data.get('name', uid)} · ID {uid}\\n"
+                    f"Risk {data.get('risk', 0)}/100 · Messages {data.get('messages', 0)}\\n"
+                    f"Signals: {', '.join(data.get('flags', [])[-4:])}"
+                )
+            await message.reply_text("\\n".join(lines))
+            return
+        if action == "status":
+            ends = _parse_time(state.get("ends_at")) or _now()
+            live = bool(state.get("active")) and _now() < ends
+            await message.reply_text(
+                f"GROUP GIVEAWAY: {'LIVE' if live else 'ENDED'}\\n"
+                f"Participants: {len(state.get('members', {}))}\\n"
+                f"Ends: {ends:%d %b %Y, %H:%M UTC}\\n"
+                "Commands: /gw start, /gw end, /gw suspicious, /gw reset, /prize"
+            )
+            return
         if not state.get("active"):
             await message.reply_text("🎁 No giveaway is live in this group. The owner can start one with /gw start.")
         elif str(user.id) in state.get("members", {}):
