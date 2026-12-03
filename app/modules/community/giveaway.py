@@ -1,4 +1,4 @@
-"""Seven-day group giveaway leaderboard and participation flow."""
+"""Group-scoped 30-day giveaway and Top 10 leaderboard."""
 
 from __future__ import annotations
 
@@ -10,28 +10,30 @@ from html import escape
 from io import BytesIO
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
+from sqlalchemy import select
 from telegram import Chat, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from app.core.permissions import AuthorizationError, require_admin_access
-from app.services.group_policy import GroupPolicyRepository
+from app.database.models import GroupPolicy
+from app.services.group_policy import GroupPolicyRepository, _POLICY_CACHE
 from app.services.image_fonts import font_for_text
 
-DURATION = timedelta(days=7)
-PRIZE_LABELS = ("VICE CREAM NFT", "TELEGRAM PREMIUM", "150 TELEGRAM STARS")
-MINIMUM_POINTS = (11000, 10000, 9000)
+DURATION = timedelta(days=30)
+PRIZE_LABELS = ("1 Month Premium", "₹150", "50 Telegram Stars")
+logger = logging.getLogger(__name__)
 
 
-def _repo(context: ContextTypes.DEFAULT_TYPE) -> GroupPolicyRepository:
+def _repo(context):
     return GroupPolicyRepository(context.application.bot_data["sessions"])
 
 
-def _now() -> datetime:
+def _now():
     return datetime.now(UTC)
 
 
-def _parse_time(value: str | None) -> datetime | None:
+def _parse_time(value):
     if not value:
         return None
     try:
@@ -41,262 +43,184 @@ def _parse_time(value: str | None) -> datetime | None:
         return None
 
 
-def _remaining(end: datetime) -> str:
+def _remaining(end):
     seconds = max(0, int((end - _now()).total_seconds()))
     days, seconds = divmod(seconds, 86400)
     hours, seconds = divmod(seconds, 3600)
     return f"{days}d {hours}h {seconds // 60}m"
 
 
-def _score(entry: dict) -> float:
+def _score(entry):
     try:
         return max(0.0, float(entry.get("score", 0)))
     except (TypeError, ValueError):
         return 0.0
 
 
-def _leaderboard(state: dict) -> list[tuple[int, dict]]:
+def _leaderboard(state):
     members = state.get("members", {})
     if not isinstance(members, dict):
         return []
-    entries = [(int(user_id), data) for user_id, data in members.items() if isinstance(data, dict)]
-    return sorted(entries, key=lambda item: (-_score(item[1]), str(item[1].get("name", "")).casefold(), item[0]))
+    rows = []
+    for uid, data in members.items():
+        if isinstance(data, dict):
+            try:
+                rows.append((int(uid), data))
+            except (TypeError, ValueError):
+                continue
+    return sorted(rows, key=lambda item: (-_score(item[1]), str(item[1].get("name", "")).casefold(), item[0]))
 
 
-def _rules_text(group_title: str, started: datetime | None = None, ends: datetime | None = None) -> str:
-    start_label = started.strftime("%d %b %Y, %H:%M UTC") if started else "At launch"
-    end_label = ends.strftime("%d %b %Y, %H:%M UTC") if ends else "7 days after launch"
-    return (
-        f"🎁 <b>{escape(group_title)} — GIVEAWAY RULES</b>\n\n"
-        f"🗓 <b>Starts:</b> {start_label}\n"
-        f"🏁 <b>Ends:</b> {end_label}\n\n"
-        "💬 <b>Earn points</b>\n"
-        "• Text reply: <b>+1 point</b>\n"
-        "• Standalone text: <b>+0.5 point</b>\n"
-        "• Media, stickers, captions and commands: <b>0 points</b>\n\n"
-        "✅ Join first. Only messages sent after joining count.\n"
-        "🏆 <b>Prize targets:</b> 1st — 11,000 points (Vice Cream NFT) · 2nd — 10,000 points (Telegram Premium) · 3rd — 9,000 points (150 Telegram Stars).\n"
-        "Your messages across all eligible XYRON groups count toward one global score. Use <b>/prize</b> to check the leaderboard.\n"
-        "👑 <b>Hosted by:</b> @s1dh7\n"
-        "⏳ The giveaway ends after 7 days."
-    )
-
-logger = logging.getLogger(__name__)
-
-
-def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    """Prefer broad Unicode fonts so Telegram display names don't become tofu boxes."""
-    return font_for_text("XYRON", size, bold)
-
-
-def _display_name(value: object) -> str:
-    """Normalize decorative Unicode and remove unsupported emoji glyphs from raster text."""
+def _display_name(value):
     name = unicodedata.normalize("NFKC", str(value or "")).strip()
-    name = "".join(char for char in name if char.isprintable() and unicodedata.category(char) not in {"So", "Cs"})
+    name = "".join(c for c in name if c.isprintable() and unicodedata.category(c) not in {"So", "Cs"})
     return name or "Member"
 
 
-async def _profile_photo_bytes(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> bytes | None:
-    """Fetch the user's small Telegram avatar, if the Bot API exposes one."""
+def _font(size, bold=False):
+    return font_for_text("XYRON", size, bold)
+
+
+def _fit(draw, value, width, size, bold=True):
+    while size > 12:
+        font = _font(size, bold)
+        if draw.textbbox((0, 0), value, font=font)[2] <= width:
+            return font
+        size -= 1
+    return _font(12, bold)
+
+
+async def _profile_photo_bytes(context, user_id):
     try:
         photos = await context.bot.get_user_profile_photos(user_id=user_id, limit=1)
         if not photos.photos:
             return None
-        photo = photos.photos[0][-1]
-        telegram_file = await context.bot.get_file(photo.file_id)
-        return bytes(await telegram_file.download_as_bytearray())
+        file = await context.bot.get_file(photos.photos[0][-1].file_id)
+        return bytes(await file.download_as_bytearray())
     except (TelegramError, OSError, ValueError):
-        logger.debug("Could not fetch giveaway avatar for user_id=%s", user_id, exc_info=True)
+        logger.debug("Unable to fetch giveaway avatar for %s", user_id, exc_info=True)
         return None
 
 
-def _draw_avatar(canvas: Image.Image, box: tuple[int, int, int, int], name: str, photo_bytes: bytes | None, rank: int) -> None:
-    """Draw a circular profile picture or a matching initials fallback."""
+def _avatar(image, box, name, raw, rank):
     x1, y1, x2, y2 = box
     size = x2 - x1
     avatar = None
-    if photo_bytes:
+    if raw:
         try:
-            source = Image.open(BytesIO(photo_bytes)).convert("RGB")
-            avatar = ImageOps.fit(source, (size, size), method=Image.Resampling.LANCZOS)
+            avatar = ImageOps.fit(Image.open(BytesIO(raw)).convert("RGB"), (size, size), method=Image.Resampling.LANCZOS)
         except (OSError, ValueError):
-            avatar = None
+            pass
     if avatar is None:
-        colors = ((236, 190, 82), (171, 185, 205), (190, 130, 87))
-        avatar = Image.new("RGB", (size, size), colors[rank - 1])
-        draw = ImageDraw.Draw(avatar)
-        initials = "".join(part[0] for part in name.split()[:2] if part)[:2].upper() or "?"
-        font = _load_font(30, True)
-        bounds = draw.textbbox((0, 0), initials, font=font)
-        draw.text(((size - (bounds[2] - bounds[0])) / 2, (size - (bounds[3] - bounds[1])) / 2 - bounds[1]), initials, fill=(20, 25, 42), font=font)
+        avatar = Image.new("RGB", (size, size), ((235, 190, 80), (170, 190, 215), (195, 135, 95))[min(rank - 1, 2)])
+        d = ImageDraw.Draw(avatar)
+        initials = "".join(p[0] for p in name.split()[:2] if p)[:2].upper() or "?"
+        f = _font(28, True)
+        b = d.textbbox((0, 0), initials, font=f)
+        d.text(((size - b[2]) / 2, (size - (b[3] - b[1])) / 2 - b[1]), initials, fill=(20, 25, 42), font=f)
     mask = Image.new("L", (size, size), 0)
     ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
-    canvas.paste(avatar, (x1, y1), mask)
-    border = ImageDraw.Draw(canvas)
-    ring = ((255, 208, 91), (205, 216, 235), (205, 143, 94))[rank - 1]
-    border.ellipse(box, outline=ring, width=5)
+    image.paste(avatar, (x1, y1), mask)
+    ImageDraw.Draw(image).ellipse(box, outline=((255, 208, 91), (205, 216, 235), (205, 143, 94))[min(rank - 1, 2)], width=5)
 
 
-def _fit_font(draw: ImageDraw.ImageDraw, text: str, max_width: int, size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    """Shrink text until it fits its designated panel."""
-    current = size
-    while current > 13:
-        font = font_for_text(text, current, bold)
-        if draw.textbbox((0, 0), text, font=font)[2] <= max_width:
-            return font
-        current -= 1
-    return font_for_text(text, 13, bold)
-
-
-def _render_leaderboard(state: dict, entries: list[tuple[int, dict]], ends_at: datetime, active: bool, avatars: dict[int, bytes | None]) -> BytesIO:
-    """Render the navy-indigo global leaderboard with text-only prizes and aligned avatars."""
-    width, height = 1080, 1720
-    image = Image.new("RGB", (width, height), (12, 15, 32))
-    pixels = image.load()
-
-    # Subtle vertical navy-to-indigo gradient, drawn directly by Python.
+def _render_leaderboard(group_title, state, entries, ends_at, active, avatars):
+    width, height = 1080, 1900
+    image = Image.new("RGB", (width, height), (12, 16, 34))
+    px = image.load()
     for y in range(height):
-        t = y / max(1, height - 1)
-        color = (
-            int(12 + 13 * t),
-            int(15 + 5 * t),
-            int(32 + 28 * t),
-        )
+        t = y / (height - 1)
+        color = (int(12 + 13*t), int(16 + 5*t), int(34 + 28*t))
         for x in range(width):
-            pixels[x, y] = color
-
-    draw = ImageDraw.Draw(image)
-    white = (247, 247, 250)
-    muted = (171, 181, 204)
-    gold = (255, 218, 133)
-    silver = (221, 231, 246)
-    bronze = (224, 166, 126)
+            px[x, y] = color
+    d = ImageDraw.Draw(image)
+    white, muted = (247, 247, 250), (171, 181, 204)
+    gold, silver, bronze = (255, 218, 133), (221, 231, 246), (224, 166, 126)
+    d.text((540, 65), "XYRON", font=_font(27, True), fill=(151, 164, 205), anchor="mm")
+    d.text((540, 130), "MONTHLY GIVEAWAY", font=_font(54, True), fill=white, anchor="mm")
+    d.text((540, 183), _remaining(ends_at) + " LEFT" if active else "GIVEAWAY ENDED · FINAL RESULTS", font=_font(23, True), fill=(123, 239, 183) if active else gold, anchor="mm")
+    d.text((540, 222), _fit(d, group_title[:55], 900, 22, True), fill=muted, anchor="mm")
+    # Three prize panels.
+    cards = [
+        ((80, 260, 1000, 390), gold, "1ST PRIZE", "1 MONTH TELEGRAM PREMIUM"),
+        ((80, 410, 520, 535), silver, "2ND PRIZE", "₹150"),
+        ((560, 410, 1000, 535), bronze, "3RD PRIZE", "50 TELEGRAM STARS"),
+    ]
+    for box, accent, label, prize in cards:
+        d.rounded_rectangle(box, radius=25, fill=(27, 32, 54), outline=accent, width=3)
+        x1, y1, x2, y2 = box
+        d.text((x1 + 25, y1 + 30), label, font=_font(19, True), fill=accent)
+        d.text(((x1+x2)//2, y1 + 82), prize, font=_fit(d, prize, x2-x1-45, 29, True), fill=white, anchor="mm")
+    d.text((540, 590), "TOP 3 · PODIUM", font=_font(30, True), fill=white, anchor="mm")
+    podium = [(70, 635, 370, 1050), (390, 635, 690, 1050), (710, 635, 1010, 1050)]
     accents = (gold, silver, bronze)
-
-    # Decorative glow rings keep the poster polished without using a template.
-    for bounds, outline in (
-        ((-180, 80, 300, 560), (43, 47, 81)),
-        ((820, 40, 1260, 480), (39, 43, 77)),
-        ((780, 1000, 1190, 1410), (37, 42, 75)),
-    ):
-        draw.ellipse(bounds, outline=outline, width=5)
-
-    title_font = _load_font(58, True)
-    sub_font = _load_font(24, True)
-    small_font = _load_font(21, False)
-    draw.text((width // 2, 76), "XYRON", font=_load_font(27, True), fill=(151, 164, 205), anchor="mm")
-    draw.text((width // 2, 145), "GLOBAL GIVEAWAY", font=title_font, fill=white, anchor="mm")
-    draw.text(
-        (width // 2, 198),
-        f"{_remaining(ends_at)} LEFT" if active else "GIVEAWAY ENDED · FINAL RESULTS",
-        font=sub_font,
-        fill=(123, 239, 183) if active else gold,
-        anchor="mm",
-    )
-    draw.text((width // 2, 229), "HOSTED BY  @s1dh7", font=_load_font(18, True), fill=(190, 198, 222), anchor="mm")
-
-    # Text-only grand-prize panel. No NFT artwork or embedded image data.
-    prize_box = (110, 245, 970, 440)
-    draw.rounded_rectangle(prize_box, radius=34, fill=(36, 31, 45), outline=(181, 155, 111), width=3)
-    draw.rounded_rectangle((132, 265, 948, 420), radius=25, fill=(29, 29, 48), outline=(112, 94, 119), width=2)
-    draw.text((width // 2, 300), "1ST PRIZE", font=_load_font(23, True), fill=gold, anchor="mm")
-    draw.text((width // 2, 348), "VICE CREAM NFT", font=_fit_font(draw, "VICE CREAM NFT", 740, 48, True), fill=(255, 244, 220), anchor="mm")
-    draw.text((width // 2, 395), "MINIMUM TARGET  ·  11,000 POINTS", font=_load_font(20, True), fill=(222, 211, 185), anchor="mm")
-
-    # Two smaller prize labels sit below the NFT panel.
-    prize_y = 475
-    prize_cards = (
-        ((110, prize_y, 520, prize_y + 142), silver, "2ND PRIZE", "TELEGRAM PREMIUM", "MINIMUM  ·  10,000 POINTS"),
-        ((560, prize_y, 970, prize_y + 142), bronze, "3RD PRIZE", "150 TELEGRAM STARS", "MINIMUM  ·  9,000 POINTS"),
-    )
-    for box, accent, label, prize, target in prize_cards:
-        draw.rounded_rectangle(box, radius=25, fill=(25, 30, 51), outline=accent, width=2)
+    for i, box in enumerate(podium):
         x1, y1, x2, y2 = box
-        draw.text((x1 + 24, y1 + 29), label, font=_load_font(19, True), fill=accent)
-        draw.text((x1 + 24, y1 + 70), prize, font=_fit_font(draw, prize, x2 - x1 - 48, 25, True), fill=white, anchor="lm")
-        draw.text(((x1 + x2) // 2, y1 + 116), target, font=_fit_font(draw, target, x2 - x1 - 44, 17, True), fill=muted, anchor="mm")
-
-    draw.text((width // 2, 635), "TOP 3 LEADERBOARD", font=_load_font(29, True), fill=white, anchor="mm")
-
-    # Equal-width podium cards keep every PFP and name aligned on the same grid.
-    card_y, card_h, card_w, gap = 685, 480, 270, 28
-    left = (width - (3 * card_w + 2 * gap)) // 2
-    slots = []
-    for index in range(3):
-        x1 = left + index * (card_w + gap)
-        slots.append((x1, card_y, x1 + card_w, card_y + card_h))
-
-    for index, box in enumerate(slots):
-        rank = index + 1
-        accent = accents[index]
-        x1, y1, x2, y2 = box
-        fill = (35, 34, 49) if rank == 1 else (25, 31, 50)
-        draw.rounded_rectangle(box, radius=28, fill=fill, outline=accent, width=3)
-        draw.text(((x1 + x2) // 2, y1 + 42), ("1ST", "2ND", "3RD")[index], font=_load_font(30, True), fill=accent, anchor="mm")
-
-        if index < len(entries):
-            user_id, data = entries[index]
-            name = _display_name(data.get("name"))
-            score = _score(data)
-            photo_bytes = avatars.get(user_id)
+        rank = i + 1
+        d.rounded_rectangle(box, radius=25, fill=(34, 34, 52), outline=accents[i], width=3)
+        d.text(((x1+x2)//2, y1+38), ("1ST", "2ND", "3RD")[i], font=_font(28, True), fill=accents[i], anchor="mm")
+        if i < len(entries):
+            uid, data = entries[i]
+            name, score, raw = _display_name(data.get("name")), _score(data), avatars.get(uid)
         else:
-            user_id, name, score, photo_bytes = None, "OPEN SPOT", 0.0, None
-
-        avatar_size = 142
-        avatar_x = (x1 + x2 - avatar_size) // 2
-        avatar_y = y1 + 82
-        _draw_avatar(image, (avatar_x, avatar_y, avatar_x + avatar_size, avatar_y + avatar_size), name, photo_bytes, rank)
-        draw = ImageDraw.Draw(image)
-
-        name = re.sub(r"\s+", " ", name)
-        name_font = _fit_font(draw, name, card_w - 38, 24, True)
-        draw.text(((x1 + x2) // 2, y1 + 270), name, font=name_font, fill=white, anchor="mm")
-
-        score_text = f"{score:,.1f}" if user_id is not None else "—"
-        draw.text(((x1 + x2) // 2, y1 + 326), score_text, font=_load_font(39, True), fill=accent, anchor="mm")
-        draw.text(((x1 + x2) // 2, y1 + 365), "POINTS", font=_load_font(17, True), fill=muted, anchor="mm")
-        target_text = f"TARGET  {MINIMUM_POINTS[index]:,}"
-        draw.rounded_rectangle((x1 + 24, y2 - 78, x2 - 24, y2 - 30), radius=18, fill=(17, 21, 37), outline=accent, width=1)
-        draw.text(((x1 + x2) // 2, y2 - 54), target_text, font=_fit_font(draw, target_text, card_w - 56, 17, True), fill=accent, anchor="mm")
-
-    # Five additional participants appear below the podium; only ranks 1–3 win.
-    draw.text((width // 2, 1205), "MORE LEADERS  ·  RANKS 4–8", font=_load_font(25, True), fill=white, anchor="mm")
-    for rank in range(4, 9):
-        row_y = 1240 + (rank - 4) * 67
-        draw.rounded_rectangle((110, row_y, 970, row_y + 54), radius=17, fill=(25, 31, 50), outline=(63, 73, 103), width=1)
-        draw.text((145, row_y + 27), f"#{rank}", font=_load_font(22, True), fill=muted, anchor="lm")
-        if rank - 1 < len(entries):
-            user_id, data = entries[rank - 1]
-            name = re.sub(r"\s+", " ", _display_name(data.get("name")) )
-            score = _score(data)
+            uid, name, score, raw = None, "OPEN SPOT", 0, None
+        _avatar(image, ((x1+x2-132)//2, y1+75, (x1+x2-132)//2+132, y1+207), name, raw, rank)
+        d = ImageDraw.Draw(image)
+        d.text(((x1+x2)//2, y1+255), name[:25], font=_fit(d, name[:25], 260, 22), fill=white, anchor="mm")
+        d.text(((x1+x2)//2, y1+315), f"{score:,.1f}" if uid else "—", font=_font(35, True), fill=accents[i], anchor="mm")
+        d.text(((x1+x2)//2, y1+355), "POINTS", font=_font(16, True), fill=muted, anchor="mm")
+    d.text((540, 1110), "TOP 10 LEADERBOARD", font=_font(29, True), fill=white, anchor="mm")
+    for rank in range(4, 11):
+        y = 1150 + (rank-4)*91
+        d.rounded_rectangle((80, y, 1000, y+75), radius=17, fill=(25, 31, 50), outline=(63, 73, 103), width=1)
+        d.text((112, y+38), f"#{rank}", font=_font(22, True), fill=muted, anchor="lm")
+        if rank-1 < len(entries):
+            uid, data = entries[rank-1]
+            name, score = _display_name(data.get("name")), _score(data)
+            raw = avatars.get(uid)
         else:
-            name, score = "OPEN SPOT", 0.0
-        draw.text((225, row_y + 27), name, font=_fit_font(draw, name, 490, 21, True), fill=white, anchor="lm")
-        score_text = f"{score:,.1f} pts" if rank - 1 < len(entries) else "— pts"
-        draw.text((930, row_y + 27), score_text, font=_fit_font(draw, score_text, 190, 20, True), fill=muted, anchor="rm")
-
-    draw.text((width // 2, 1615), "REPLY  +1 POINT   ·   STANDALONE TEXT  +0.5 POINT", font=_fit_font(draw, "REPLY  +1 POINT   ·   STANDALONE TEXT  +0.5 POINT", 950, 19, True), fill=muted, anchor="mm")
-    draw.text((width // 2, 1655), "JOIN FIRST · ONLY MESSAGES AFTER JOINING COUNT", font=_load_font(17, True), fill=(137, 150, 178), anchor="mm")
-    draw.text((width // 2, 1695), "XYRON  •  7-DAY COMMUNITY GIVEAWAY", font=_load_font(17, True), fill=(111, 125, 157), anchor="mm")
-
-    output = BytesIO()
-    image.save(output, format="PNG", optimize=True)
-    output.seek(0)
-    output.name = "xyron-giveaway.png"
-    return output
-
-    return output
-
-async def _global_state(context: ContextTypes.DEFAULT_TYPE) -> dict:
-    state = (await _repo(context).get(0)).get("global_giveaway", {})
-    return state if isinstance(state, dict) else {}
+            name, score, raw = "OPEN SPOT", 0, None
+        _avatar(image, (180, y+10, 235, y+65), name, raw, rank)
+        d = ImageDraw.Draw(image)
+        d.text((260, y+38), name[:32], font=_fit(d, name[:32], 500, 20), fill=white, anchor="lm")
+        d.text((965, y+38), f"{score:,.1f} pts" if rank-1 < len(entries) else "—", font=_font(19, True), fill=muted, anchor="rm")
+    d.text((540, 1810), "REPLY +1 POINT  ·  STANDALONE TEXT +0.5 POINT", font=_font(18, True), fill=muted, anchor="mm")
+    d.text((540, 1850), "Only messages in this group count · Join first", font=_font(18, True), fill=(137, 150, 178), anchor="mm")
+    out = BytesIO()
+    image.save(out, format="PNG", optimize=True)
+    out.seek(0)
+    out.name = "xyron-monthly-giveaway.png"
+    return out
 
 
-async def _save_global_state(context: ContextTypes.DEFAULT_TYPE, state: dict) -> None:
-    await _repo(context).set_value(0, "global_giveaway", state)
+async def _state(context, chat_id):
+    value = (await _repo(context).get(chat_id)).get("giveaway", {})
+    return value if isinstance(value, dict) else {}
 
 
-async def _channel_member(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> bool:
+async def _save(context, chat_id, state):
+    await _repo(context).set_value(chat_id, "giveaway", state)
+
+
+async def _clear_legacy_giveaways(context):
+    """Permanently remove old giveaway blobs while preserving every unrelated policy key."""
+    sessions = context.application.bot_data["sessions"]
+    async with sessions.begin() as session:
+        rows = (await session.execute(select(GroupPolicy))).scalars().all()
+        for row in rows:
+            policy = dict(row.policy or {})
+            changed = False
+            for key in ("giveaway", "global_giveaway"):
+                if key in policy:
+                    policy.pop(key, None)
+                    changed = True
+            if changed:
+                row.policy = policy
+                row.updated_at = _now()
+    _POLICY_CACHE.clear()
+
+
+async def _channel_member(context, user_id):
     channel = getattr(context.application.bot_data["settings"], "music_channel", "@xyronschannel")
     try:
         member = await context.bot.get_chat_member(channel, user_id)
@@ -305,7 +229,7 @@ async def _channel_member(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> b
         return False
 
 
-async def _eligible_group(context: ContextTypes.DEFAULT_TYPE, chat: Chat) -> bool:
+async def _eligible_group(context, chat):
     cache = context.application.bot_data.setdefault("giveaway_group_cache", {})
     now = _now().timestamp()
     cached = cache.get(chat.id)
@@ -321,48 +245,51 @@ async def _eligible_group(context: ContextTypes.DEFAULT_TYPE, chat: Chat) -> boo
     return ok
 
 
-async def _send_global_board(message, context, state: dict) -> None:
-    ends = _parse_time(state.get("ends_at")) or _now()
-    active = bool(state.get("active")) and _now() < ends
-    entries = _leaderboard(state)[:8]
-    avatars = {uid: await _profile_photo_bytes(context, uid) for uid, _ in entries[:3]}
-    await message.reply_photo(
-        photo=_render_leaderboard(state, entries, ends, active, avatars),
-        caption="🎁 GLOBAL GIVEAWAY PRIZE LEADERBOARD",
-    )
-
-
-def _giveaway_channel_keyboard(context: ContextTypes.DEFAULT_TYPE) -> InlineKeyboardMarkup:
+def _join_keyboard(context, chat_id):
     channel = getattr(context.application.bot_data["settings"], "music_channel", "@xyronschannel")
-    channel_url = "https://t.me/" + str(channel).lstrip("@")
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("📢 Join XYRON Channel", url=channel_url)],
-        [InlineKeyboardButton("✅ Joined — Confirm", callback_data="giveaway:join:0")],
+        [InlineKeyboardButton("📢 Join XYRON Channel", url="https://t.me/" + str(channel).lstrip("@"))],
+        [InlineKeyboardButton("✅ Joined — Confirm", callback_data=f"giveaway:join:{chat_id}")],
     ])
 
 
-async def _prompt_giveaway_channel(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> None:
+async def _prompt_channel(context, user_id, chat_id):
     await context.bot.send_message(
         user_id,
-        "⚠️ Your giveaway points are paused because you are not a member of @xyronschannel.\n\n"
-        "Join the channel, then tap Joined — Confirm. Your existing points will be kept.",
-        reply_markup=_giveaway_channel_keyboard(context),
+        "⚠️ Join @xyronschannel, then tap Joined — Confirm to activate your points.",
+        reply_markup=_join_keyboard(context, chat_id),
     )
 
 
-async def giveaway_callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def _send_board(message, context, chat, state):
+    ends = _parse_time(state.get("ends_at")) or _now()
+    active = bool(state.get("active")) and _now() < ends
+    entries = _leaderboard(state)[:10]
+    avatars = {uid: await _profile_photo_bytes(context, uid) for uid, _ in entries}
+    await message.reply_photo(
+        photo=_render_leaderboard(chat.title or "XYRON group", state, entries, ends, active, avatars),
+        caption=f"🎁 {escape(chat.title or 'Group')} — GIVEAWAY LEADERBOARD\n🏆 1 Month Premium · ₹150 · 50 Telegram Stars",
+        parse_mode="HTML",
+    )
+
+
+async def giveaway_callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query, user = update.callback_query, update.effective_user
-    if not query or not user or (query.data or "") != "giveaway:join:0":
+    if not query or not user:
         return
-    state = await _global_state(context)
+    match = re.fullmatch(r"giveaway:join:(-?\d+)", query.data or "")
+    if not match:
+        return
+    chat_id = int(match.group(1))
+    state = await _state(context, chat_id)
     ends = _parse_time(state.get("ends_at"))
     if not state.get("active") or not ends or _now() >= ends:
         await query.answer("This giveaway has ended.", show_alert=True)
         return
     if not await _channel_member(context, user.id):
-        await query.answer("Join XYRON's channel first, then confirm.", show_alert=True)
+        await query.answer("Join XYRON's channel first.", show_alert=True)
         try:
-            await _prompt_giveaway_channel(context, user.id)
+            await _prompt_channel(context, user.id, chat_id)
         except TelegramError:
             pass
         return
@@ -370,80 +297,32 @@ async def giveaway_callback_handler(update: Update, context: ContextTypes.DEFAUL
     key = str(user.id)
     entry = members.get(key)
     if not isinstance(entry, dict):
-        entry = {
-            "name": user.full_name, "username": user.username, "score": 0.0,
-            "joined_at": _now().isoformat(), "groups": [], "risk": 0, "flags": [],
-            "recent": [], "last_text": "", "last_at": 0, "messages": 0, "replies": 0,
-            "distinct_replies": [], "alerted": False,
-        }
+        entry = {"name": user.full_name, "username": user.username, "score": 0.0,
+                 "joined_at": _now().isoformat(), "groups": [chat_id], "risk": 0,
+                 "flags": [], "recent": [], "last_text": "", "last_at": 0,
+                 "messages": 0, "replies": 0, "distinct_replies": [], "alerted": False}
         members[key] = entry
-        confirmation = "✅ You're registered for the global giveaway!"
+        confirmation = "✅ You're registered for this group's 30-day giveaway!"
     else:
-        confirmation = "✅ Channel membership confirmed. Your existing points are active again."
-    entry["channel_ok"] = True
-    entry["channel_checked_at"] = _now().timestamp()
-    entry["channel_prompted"] = False
-    entry["name"], entry["username"] = user.full_name, user.username
-    await _save_global_state(context, state)
-    await query.answer("Membership confirmed. Point counting is active.", show_alert=True)
+        confirmation = "✅ Membership confirmed. Your existing points are active."
+    entry.update(channel_ok=True, channel_checked_at=_now().timestamp(), channel_prompted=False,
+                 name=user.full_name, username=user.username)
+    await _save(context, chat_id, state)
+    await query.answer("Registered. Point counting is active.", show_alert=True)
     try:
         await query.edit_message_text(confirmation)
     except TelegramError:
-        try:
-            await context.bot.send_message(user.id, confirmation)
-        except TelegramError:
-            pass
+        pass
 
 
-async def global_giveaway_dm_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    message, user, chat = update.effective_message, update.effective_user, update.effective_chat
-    if not message or not user or not chat or chat.type != Chat.PRIVATE:
+async def global_giveaway_dm_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message, user = update.effective_message, update.effective_user
+    if not message or not user:
         return
-    settings = context.application.bot_data["settings"]
-    if not settings.is_owner(user.id):
-        await message.reply_text("🔒 These giveaway controls are owner-only.")
-        return
-    args = [x.casefold() for x in context.args]
-    state = await _global_state(context)
-    if message.text and message.text.split("@", 1)[0].split()[0].casefold() == "/prize":
-        await message.reply_text("Giveaway has been ended.")
-        return
-    action = args[0] if args else "status"
-    if action == "start":
-        started = _now()
-        state = {"active": True, "started_at": started.isoformat(), "ends_at": (started + DURATION).isoformat(), "members": {}, "scope": "all_eligible_groups"}
-        await _save_global_state(context, state)
-        await message.reply_text("🎉 GLOBAL GIVEAWAY STARTED\nDuration: 7 days\nGroups: all XYRON groups with 30+ members\nEntry: XYRON channel subscription + one-time registration\nScoring: reply +1 · standalone text +0.5\nAll groups share one leaderboard.")
-    elif action == "end":
-        if not state.get("active"):
-            await message.reply_text("There is no active global giveaway.")
-            return
-        state["active"] = False
-        state["ended_at"] = _now().isoformat()
-        await _save_global_state(context, state)
-        await message.reply_text("🏁 Global giveaway ended. Use /prize for final results.")
-    elif action in {"reset", "clear"}:
-        for entry in state.get("members", {}).values():
-            if isinstance(entry, dict):
-                entry["score"] = 0.0
-        await _save_global_state(context, state)
-        await message.reply_text("✅ Global giveaway points reset.")
-    elif action in {"suspicious", "fraud"}:
-        flagged = [(uid, data) for uid, data in state.get("members", {}).items() if isinstance(data, dict) and int(data.get("risk", 0)) >= 20]
-        flagged.sort(key=lambda item: -int(item[1].get("risk", 0)))
-        if not flagged:
-            await message.reply_text("No accounts currently meet the suspicious-activity review threshold.")
-            return
-        lines = ["🔎 GLOBAL GIVEAWAY REVIEW"]
-        for uid, data in flagged[:15]:
-            lines.append(f"\n{data.get('name', uid)} · ID {uid}\nRisk {data.get('risk', 0)}/100 · Messages {data.get('messages', 0)}\nSignals: {', '.join(data.get('flags', [])[-4:])}")
-        await message.reply_text("\n".join(lines))
-    else:
-        ends = _parse_time(state.get("ends_at")) or _now()
-        await message.reply_text(f"GLOBAL GIVEAWAY: {'LIVE' if state.get('active') and _now() < ends else 'ENDED'}\nParticipants: {len(state.get('members', {}))}\nEnds: {ends:%d %b %Y, %H:%M UTC}\nCommands: /gw start, /gw end, /gw suspicious, /gw reset, /prize")
+    await message.reply_text("Giveaways are now group-specific. Use /gw start in the group where you want to run one, and /prize in that same group.")
 
 
-async def giveaway_text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def giveaway_text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message, chat, user = update.effective_message, update.effective_chat, update.effective_user
     if not message or not chat or chat.type not in {Chat.GROUP, Chat.SUPERGROUP} or not user or user.is_bot:
         return
@@ -452,52 +331,97 @@ async def giveaway_text_handler(update: Update, context: ContextTypes.DEFAULT_TY
         return
     command = re.sub(r"\s+", " ", text.casefold()).strip()
     command = re.sub(r"^/(gw|prize)(?:@\w+)?", lambda m: "/" + m.group(1), command)
-    state = await _global_state(context)
-    if command == "/gw":
+
+    if command.startswith("/gw"):
+        if command == "/gw start":
+            settings = context.application.bot_data["settings"]
+            if not settings.is_owner(user.id):
+                await message.reply_text("🔒 Only the XYRON owner can start or end a giveaway.")
+                return
+            if not await _eligible_group(context, chat):
+                await message.reply_text("This group must have at least 30 members and XYRON must be present.")
+                return
+            # Clear all historical giveaway blobs, including the old global scores.
+            # Daily leaderboard state and all other policy data remain untouched.
+            await _clear_legacy_giveaways(context)
+            started = _now()
+            state = {"active": True, "scope": "group", "chat_id": chat.id,
+                     "group_title": chat.title or "Group", "started_at": started.isoformat(),
+                     "ends_at": (started + DURATION).isoformat(), "members": {}}
+            await _save(context, chat.id, state)
+            await message.reply_text(
+                "🎉 GROUP GIVEAWAY STARTED\nDuration: 30 days\n"
+                "Prizes: 1 Month Premium · ₹150 · 50 Telegram Stars\n"
+                "Scoring: reply +1 · standalone text +0.5\n"
+                "Only messages in this group count. Old giveaway scores have been permanently cleared; daily leaderboard data is untouched."
+            )
+            return
+        if command == "/gw end":
+            if not context.application.bot_data["settings"].is_owner(user.id):
+                await message.reply_text("🔒 Only the XYRON owner can end this giveaway.")
+                return
+            state = await _state(context, chat.id)
+            if not state.get("active"):
+                await message.reply_text("There is no active giveaway in this group.")
+                return
+            state["active"] = False
+            state["ended_at"] = _now().isoformat()
+            await _save(context, chat.id, state)
+            await message.reply_text("🏁 This group's giveaway has ended.")
+            return
+        state = await _state(context, chat.id)
         if not state.get("active"):
-            await message.reply_text("🎁 No global giveaway is live right now.")
+            await message.reply_text("🎁 No giveaway is live in this group. The owner can start one with /gw start.")
         elif str(user.id) in state.get("members", {}):
-            await message.reply_text("✅ You're already registered. Your messages across all eligible XYRON groups count together.")
+            await message.reply_text("✅ You're registered. Only this group's messages count.")
         else:
-            keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("🎁 Join Global Giveaway", callback_data="giveaway:join:0")]])
-            await message.reply_text("🎁 <b>XYRON GLOBAL GIVEAWAY</b>\nRegister once. Messages in EVERY XYRON group with 30+ members count toward one global score.\nXYRON channel membership is required.", parse_mode="HTML", reply_markup=keyboard)
+            keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("🎁 Join This Group Giveaway", callback_data=f"giveaway:join:{chat.id}")]])
+            await message.reply_text(
+                "🎁 <b>XYRON GROUP GIVEAWAY</b>\nJoin once; only messages in this group count. "
+                "XYRON channel membership is required.",
+                parse_mode="HTML", reply_markup=keyboard,
+            )
         return
+
     if command == "/prize":
-        await message.reply_text("Giveaway has been ended.")
+        state = await _state(context, chat.id)
+        if not state:
+            await message.reply_text("No giveaway has been started in this group yet.")
+            return
+        await _send_board(message, context, chat, state)
         return
-    if text.startswith("/") or command.startswith("#giveaway") or not state.get("active"):
+
+    if text.startswith("/") or not await _eligible_group(context, chat):
+        return
+    state = await _state(context, chat.id)
+    if not state.get("active"):
         return
     ends = _parse_time(state.get("ends_at"))
     if not ends or _now() >= ends:
         state["active"] = False
-        state["ended_at"] = ends.isoformat() if ends else _now().isoformat()
-        await _save_global_state(context, state)
-        return
-    if not await _eligible_group(context, chat):
+        state["ended_at"] = _now().isoformat()
+        await _save(context, chat.id, state)
         return
     entry = state.get("members", {}).get(str(user.id))
     if not isinstance(entry, dict) or entry.get("disqualified"):
         return
     now = _now().timestamp()
-    # Re-check membership on every scored message so leaving the channel pauses
-    # points immediately; retain the score and require an explicit DM confirmation.
     channel_ok = await _channel_member(context, user.id)
     entry["channel_checked_at"] = now
     entry["channel_ok"] = channel_ok
     if not channel_ok:
         if not entry.get("channel_prompted"):
             entry["channel_prompted"] = True
-            await _save_global_state(context, state)
+            await _save(context, chat.id, state)
             try:
-                await _prompt_giveaway_channel(context, user.id)
+                await _prompt_channel(context, user.id, chat.id)
             except TelegramError:
-                logger.info("Could not send channel rejoin prompt to giveaway participant %s", user.id)
+                logger.info("Unable to DM giveaway channel reminder for user %s", user.id)
         else:
-            await _save_global_state(context, state)
+            await _save(context, chat.id, state)
         return
-    entry["channel_prompted"] = False
-    raw = text
-    normalized = re.sub(r"\s+", " ", raw).casefold()
+
+    normalized = re.sub(r"\s+", " ", text).casefold()
     recent = [x for x in entry.get("recent", []) if now - float(x.get("at", 0)) <= 120]
     flags = list(entry.get("flags", []))
     risk = int(entry.get("risk", 0))
@@ -522,78 +446,36 @@ async def giveaway_text_handler(update: Update, context: ContextTypes.DEFAULT_TY
     if int(entry.get("messages", 0)) >= 30 and len(entry.get("distinct_replies", [])) < 2:
         risk = min(100, risk + 5)
         flags.append("Conversation limited to fewer than two other members")
-    isolated_activity = int(entry.get("messages", 0)) >= 18 and int(entry.get("replies", 0)) == 0
+    isolated = int(entry.get("messages", 0)) >= 18 and int(entry.get("replies", 0)) == 0
     rapid_unanswered = len(recent) >= 12 and not genuine_reply
-    if repeated or isolated_activity or rapid_unanswered:
-        increment = 0.0
-    else:
-        increment = 1.0 if genuine_reply else 0.5
+    increment = 0.0 if (repeated or isolated or rapid_unanswered) else (1.0 if genuine_reply else 0.5)
     entry["score"] = round(_score(entry) + increment, 1)
     entry["messages"] = int(entry.get("messages", 0)) + 1
-    entry["groups"] = list(dict.fromkeys([*entry.get("groups", []), chat.id]))
+    entry["groups"] = [chat.id]
     entry["recent"] = (recent + [{"at": now, "text": normalized[:160], "group": chat.id}])[-30:]
-    entry["last_text"] = normalized[:500]
-    entry["last_at"] = now
+    entry["last_text"], entry["last_at"] = normalized[:500], now
     entry["name"], entry["username"], entry["risk"] = user.full_name, user.username, risk
     entry["flags"] = list(dict.fromkeys(flags))[-12:]
 
-    # Require several independent, sustained signals before automatic disqualification.
-    # A risk score alone is never treated as proof.
-    certain_fraud = (
-        risk >= 90
-        and int(entry.get("messages", 0)) >= 40
-        and repeated
-        and rapid_unanswered
-        and isolated_activity
-        and len(entry.get("distinct_replies", [])) < 2
-    )
-    if certain_fraud:
+    fraud = risk >= 90 and int(entry.get("messages", 0)) >= 40 and repeated and rapid_unanswered and isolated and len(entry.get("distinct_replies", [])) < 2
+    if fraud:
         entry["disqualified"] = True
         entry["disqualified_at"] = _now().isoformat()
-        entry["disqualification_reason"] = (
-            "Repeated identical messages, sustained rapid unanswered activity, "
-            "and no genuine conversation with other members."
-        )
+        entry["disqualification_reason"] = "Repeated identical messages, sustained rapid unanswered activity, and no genuine conversation."
         entry["score"] = 0.0
-        await _save_global_state(context, state)
-        notice = (
-            f"🚫 GIVEAWAY DISQUALIFICATION\n"
-            f"{user.full_name} (ID {user.id}) has been disqualified from the global giveaway "
-            "after multiple strong anti-abuse signals."
-        )
-        try:
-            await context.bot.send_message(chat.id, notice)
-        except TelegramError:
-            logger.exception("Could not announce giveaway disqualification in group %s", chat.id)
+        await _save(context, chat.id, state)
         for owner_id in context.application.bot_data["settings"].owner_ids:
             try:
-                await context.bot.send_message(
-                    owner_id,
-                    f"🚫 GLOBAL GIVEAWAY — DISQUALIFIED\n"
-                    f"User: {user.full_name} (@{user.username or 'no_username'}) · ID {user.id}\n"
-                    f"Group: {chat.title} ({chat.id})\n"
-                    f"Risk: {risk}/100\n"
-                    f"Evidence: {entry['disqualification_reason']}\n"
-                    "The participant has been blocked from earning further points."
-                )
+                await context.bot.send_message(owner_id, f"🚫 GROUP GIVEAWAY DISQUALIFICATION\nUser: {user.full_name} · ID {user.id}\nGroup: {chat.title} ({chat.id})\nRisk: {risk}/100")
             except TelegramError:
-                logger.exception("Could not DM owner about disqualified giveaway participant %s", user.id)
+                logger.exception("Unable to notify owner about giveaway disqualification")
         return
-
-    await _save_global_state(context, state)
+    await _save(context, chat.id, state)
     if risk >= 30 and not entry.get("alerted"):
         entry["alerted"] = True
-        await _save_global_state(context, state)
+        await _save(context, chat.id, state)
         for owner_id in context.application.bot_data["settings"].owner_ids:
             try:
-                await context.bot.send_message(
-                    owner_id,
-                    f"⚠️ GLOBAL GIVEAWAY — SUSPICIOUS ACTIVITY\n"
-                    f"User: {user.full_name} (@{user.username or 'no_username'}) · ID {user.id}\n"
-                    f"Group: {chat.title} ({chat.id})\n"
-                    f"Risk: {risk}/100\n"
-                    f"Signals: {', '.join(entry['flags'][-4:])}\n"
-                    "Review requested only. The participant has NOT been disqualified."
-                )
+                await context.bot.send_message(owner_id, f"⚠️ GROUP GIVEAWAY REVIEW\nUser: {user.full_name} · ID {user.id}\nGroup: {chat.title} ({chat.id})\nRisk: {risk}/100\nSignals: {', '.join(entry['flags'][-4:])}")
             except TelegramError:
-                logger.exception("Could not DM owner about suspicious giveaway participant %s", user.id)
+                logger.exception("Unable to notify owner about suspicious giveaway activity")
