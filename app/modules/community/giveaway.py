@@ -203,7 +203,11 @@ async def _save(context, chat_id, state):
 
 
 async def _clear_legacy_giveaways(context):
-    """Permanently remove old giveaway blobs while preserving every unrelated policy key."""
+    """Run the one-time legacy cleanup without wiping later independent group events."""
+    repo = _repo(context)
+    marker = (await repo.get(0)).get("giveaway_v2_migrated")
+    if marker:
+        return
     sessions = context.application.bot_data["sessions"]
     async with sessions.begin() as session:
         rows = (await session.execute(select(GroupPolicy))).scalars().all()
@@ -218,6 +222,7 @@ async def _clear_legacy_giveaways(context):
                 row.policy = policy
                 row.updated_at = _now()
     _POLICY_CACHE.clear()
+    await repo.set_value(0, "giveaway_v2_migrated", True)
 
 
 async def _channel_member(context, user_id):
