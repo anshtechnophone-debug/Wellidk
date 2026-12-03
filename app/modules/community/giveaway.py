@@ -139,7 +139,7 @@ def _render_leaderboard(group_title, state, entries, ends_at, active, avatars):
     d.text((540, 65), "XYRON", font=_font(27, True), fill=(151, 164, 205), anchor="mm")
     d.text((540, 130), "MONTHLY GIVEAWAY", font=_font(54, True), fill=white, anchor="mm")
     d.text((540, 183), _remaining(ends_at) + " LEFT" if active else "GIVEAWAY ENDED · FINAL RESULTS", font=_font(23, True), fill=(123, 239, 183) if active else gold, anchor="mm")
-    d.text((540, 222), _fit(d, group_title[:55], 900, 22, True), fill=muted, anchor="mm")
+    d.text((540, 222), group_title[:55], font=_fit(d, group_title[:55], 900, 22, True), fill=muted, anchor="mm")
     # Three prize panels.
     cards = [
         ((80, 260, 1000, 390), gold, "1ST PRIZE", "1 MONTH TELEGRAM PREMIUM"),
