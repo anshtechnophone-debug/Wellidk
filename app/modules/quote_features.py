@@ -141,11 +141,11 @@ async def quote_delete_command(update: Update, context: ContextTypes.DEFAULT_TYP
     if not message or not chat or not user:
         return
     if chat.type not in {"group", "supergroup"}:
-        await message.reply_text("Use /d q in the group where the quote was sent.")
+        await message.reply_text("Use /dq in the group where the quote was sent.")
         return
     target = message.reply_to_message
     if not target or not target.sticker:
-        await message.reply_text("Reply to a XYRON quote sticker with /d q.")
+        await message.reply_text("Reply to a XYRON quote sticker with /dq.")
         return
 
     settings = context.application.bot_data.get("settings")
