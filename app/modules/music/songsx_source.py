@@ -481,7 +481,7 @@ class SongsxSource:
         parts = [part for part in path.split("/") if part]
         if len(parts) == 1 and parts[0].lower() not in {"c", "s", "share"}:
             username = parts[0].lstrip("@")
-            if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,}", username):
+            if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,}", username):
                 return "public", username
         return None
 
@@ -586,7 +586,7 @@ class SongsxSource:
                                         label,
                                         re.IGNORECASE,
                                     ))
-                                    max_attempts = 2 if is_verification else 1
+                                    max_attempts = 3 if key == initial_key else (2 if is_verification else 1)
                                     if attempts >= max_attempts:
                                         continue
                                     if attempts and now - last_progress < 4:
@@ -647,10 +647,10 @@ class SongsxSource:
                     # If Songsx did not advance after the first selection, retry
                     # that same first-track button once, not the second result.
                     if (
-                        action_attempts.get(initial_key, 0) < 2
+                        action_attempts.get(initial_key, 0) < 3
                         and now - last_progress >= 4
                     ):
-                        action_attempts[initial_key] = 2
+                        action_attempts[initial_key] += 1
                         interactions += 1
                         try:
                             await client(GetBotCallbackAnswerRequest(
