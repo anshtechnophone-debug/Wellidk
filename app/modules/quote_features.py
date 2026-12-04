@@ -188,6 +188,31 @@ async def quote_delete_command(update: Update, context: ContextTypes.DEFAULT_TYP
                 break
 
     if quote_id is None:
+        # Older XYRON-generated stickers may predate the persisted quote-sticker
+        # mapping, or Telegram may not return their inline keyboard. They can
+        # still be removed safely when the replied-to sticker was sent by XYRON.
+        bot_user = await context.bot.get_me()
+        if target.from_user and target.from_user.id == bot_user.id:
+            if not (is_owner or is_group_admin):
+                await message.reply_text(
+                    "Only the XYRON owner or a group admin can delete an unlinked XYRON sticker."
+                )
+                return
+            try:
+                await context.bot.delete_message(chat_id=chat.id, message_id=target.message_id)
+                await message.reply_text(
+                    "🗑️ XYRON sticker deleted. No saved quote record was linked to it."
+                )
+            except TelegramError as exc:
+                logger.warning(
+                    "Could not delete unlinked XYRON sticker chat_id=%s message_id=%s: %s",
+                    chat.id, target.message_id, exc,
+                )
+                await message.reply_text(
+                    "I couldn't delete that sticker. Please check that XYRON has permission to delete messages."
+                )
+            return
+
         await message.reply_text("That sticker isn't a saved XYRON quote.")
         return
 
