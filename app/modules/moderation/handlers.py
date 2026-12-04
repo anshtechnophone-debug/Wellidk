@@ -870,7 +870,7 @@ async def _unmute_all_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         defaults = await _current_default_permissions(context, chat.id)
         total = len(entries)
         progress = await message.reply_text(
-            f"🔄 Unmuting all XYRON-tracked members...\\nProgress: 0/{total}"
+            f"🔄 Unmuting all XYRON-tracked members...\nProgress: 0/{total}"
         )
         restored = failed = 0
         failed_ids: list[int] = []
@@ -925,8 +925,8 @@ async def _unmute_all_command(update: Update, context: ContextTypes.DEFAULT_TYPE
             if index % 10 == 0 or index == total:
                 try:
                     await progress.edit_text(
-                        f"🔄 Unmuting XYRON-tracked members...\\n"
-                        f"Progress: {index}/{total}\\n"
+                        f"🔄 Unmuting XYRON-tracked members...\n"
+                        f"Progress: {index}/{total}\n"
                         f"✅ Restored: {restored} | ❌ Failed: {failed}"
                     )
                 except TelegramError:
@@ -934,13 +934,13 @@ async def _unmute_all_command(update: Update, context: ContextTypes.DEFAULT_TYPE
             await asyncio.sleep(0.1)
 
         summary = (
-            f"✅ <b>Unmute all completed</b>\\n"
-            f"Processed: {total}\\n"
-            f"Permissions restored / stale records cleared: {restored}\\n"
+            f"✅ <b>Unmute all completed</b>\n"
+            f"Processed: {total}\n"
+            f"Permissions restored / stale records cleared: {restored}\n"
             f"Failed: {failed}"
         )
         if failed_ids:
-            summary += "\\nFailed IDs: " + ", ".join(str(user_id) for user_id in failed_ids[:15])
+            summary += "\nFailed IDs: " + ", ".join(str(user_id) for user_id in failed_ids[:15])
         try:
             await progress.edit_text(summary, parse_mode="HTML")
         except TelegramError:
