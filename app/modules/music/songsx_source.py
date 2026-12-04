@@ -607,7 +607,10 @@ class SongsxSource:
                                     key = ("url", item.id, url)
                                     if key in action_attempts:
                                         continue
-                                    if self._channel_invite_target(url):
+                                    if (
+                                        re.search(r"(join|channel|subscr)", label, re.IGNORECASE)
+                                        and self._channel_invite_target(url)
+                                    ):
                                         action = ("join", item, url, key)
                                         break
                             if action:
