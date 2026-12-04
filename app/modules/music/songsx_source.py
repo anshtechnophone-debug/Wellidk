@@ -589,7 +589,7 @@ class SongsxSource:
                                     max_attempts = 2 if is_verification else 1
                                     if attempts >= max_attempts:
                                         continue
-                                    if key == initial_key and now - last_progress < 4:
+                                    if attempts and now - last_progress < 4:
                                         continue
                                     # The original results keyboard may still be
                                     # visible after selection. Never select a
