@@ -851,7 +851,113 @@ async def unban_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     except TelegramError as exc:
         await _reply(update, f"Telegram rejected the unban: {exc.message}")
 
+async def _unmute_all_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Restore saved permissions for every member XYRON currently tracks as muted."""
+    message, chat, actor = update.effective_message, update.effective_chat, update.effective_user
+    if message is None or chat is None or actor is None:
+        return
+
+    try:
+        await require_admin_access(
+            update, context, context.application.bot_data["settings"], "can_restrict_members"
+        )
+        repository = _repository(context)
+        entries = await repository.active_mutes(chat.id)
+        if not entries:
+            await _reply(update, "XYRON has no tracked mute restrictions in this group.")
+            return
+
+        defaults = await _current_default_permissions(context, chat.id)
+        total = len(entries)
+        progress = await message.reply_text(
+            f"🔄 Unmuting all XYRON-tracked members...\\nProgress: 0/{total}"
+        )
+        restored = failed = 0
+        failed_ids: list[int] = []
+
+        for index, entry in enumerate(entries, start=1):
+            target_id = int(entry.target_id)
+            while True:
+                try:
+                    absent = False
+                    try:
+                        await context.bot.get_chat_member(chat.id, target_id)
+                    except BadRequest as exc:
+                        detail = str(exc).casefold()
+                        absent = any(term in detail for term in (
+                            "user not participant", "user_not_participant",
+                            "chat member not found", "user not found",
+                            "participant_id_invalid", "participant id invalid",
+                        ))
+                        if not absent:
+                            raise
+
+                    if not absent:
+                        await context.bot.restrict_chat_member(
+                            chat.id,
+                            target_id,
+                            permissions=bounded_permissions(entry.permissions, defaults),
+                        )
+
+                    await repository.cancel_temporary(chat.id, target_id, "unmute")
+                    await repository.forget_permissions(chat.id, target_id)
+                    await repository.record(chat.id, actor.id, target_id, "unmute", None)
+                    await ActivityLogRepository(context.application.bot_data["sessions"]).record(
+                        chat_id=chat.id, event_type="moderation", actor_id=actor.id,
+                        target_id=target_id, action="unmute", status="success",
+                    )
+                    restored += 1
+                    break
+                except RetryAfter as exc:
+                    delay = exc.retry_after
+                    if hasattr(delay, "total_seconds"):
+                        delay = delay.total_seconds()
+                    await asyncio.sleep(max(1.0, float(delay)))
+                except TelegramError as exc:
+                    logger.warning(
+                        "Bulk unmute failed for chat %s user %s: %s",
+                        chat.id, target_id, exc.message,
+                    )
+                    failed += 1
+                    failed_ids.append(target_id)
+                    break
+
+            if index % 10 == 0 or index == total:
+                try:
+                    await progress.edit_text(
+                        f"🔄 Unmuting XYRON-tracked members...\\n"
+                        f"Progress: {index}/{total}\\n"
+                        f"✅ Restored: {restored} | ❌ Failed: {failed}"
+                    )
+                except TelegramError:
+                    pass
+            await asyncio.sleep(0.1)
+
+        summary = (
+            f"✅ <b>Unmute all completed</b>\\n"
+            f"Processed: {total}\\n"
+            f"Permissions restored / stale records cleared: {restored}\\n"
+            f"Failed: {failed}"
+        )
+        if failed_ids:
+            summary += "\\nFailed IDs: " + ", ".join(str(user_id) for user_id in failed_ids[:15])
+        try:
+            await progress.edit_text(summary, parse_mode="HTML")
+        except TelegramError:
+            await _reply(update, summary.replace("<b>", "").replace("</b>", ""))
+    except (AuthorizationError, TargetError) as exc:
+        await _reply(update, str(exc))
+    except TelegramError as exc:
+        await _reply(update, f"Telegram rejected the bulk unmute: {exc.message}")
+
+
 async def unmute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if context.args and context.args[0].casefold() == "all":
+        if len(context.args) != 1:
+            await _reply(update, "Use /unmute all without extra arguments.")
+            return
+        await _unmute_all_command(update, context)
+        return
     try:
         target_id, _ = await _require_target_admin(update, context, allow_absent=True)
         chat_id, actor_id = update.effective_chat.id, update.effective_user.id
