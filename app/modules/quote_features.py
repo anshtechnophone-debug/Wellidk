@@ -192,16 +192,27 @@ async def quote_delete_command(update: Update, context: ContextTypes.DEFAULT_TYP
         return
 
     quote = None
+    quote_ids = [quote_id]
     sticker_message_ids: list[int] = []
     async with sessions() as session:
         quote = await session.get(SavedGroupQuote, quote_id)
         if quote and quote.chat_id == chat.id:
-            sticker_message_ids = list((await session.scalars(select(SavedGroupQuoteSticker.message_id).where(
-                SavedGroupQuoteSticker.quote_id == quote_id,
-                SavedGroupQuoteSticker.chat_id == chat.id,
+            # Remove every saved copy of this exact quote in this group, not
+            # only the sticker instance that happened to be replied to.
+            quote_ids = list((await session.scalars(select(SavedGroupQuote.id).where(
+                SavedGroupQuote.chat_id == chat.id,
+                SavedGroupQuote.quote_text == quote.quote_text,
             ))).all())
+            if quote_id not in quote_ids:
+                quote_ids.append(quote_id)
         else:
             quote = None
+        sticker_message_ids = list((await session.scalars(
+            select(SavedGroupQuoteSticker.message_id).where(
+                SavedGroupQuoteSticker.quote_id.in_(quote_ids),
+                SavedGroupQuoteSticker.chat_id == chat.id,
+            )
+        )).all())
 
     # Keep the original quote-author permission, and additionally allow the
     # XYRON owner plus Telegram group admins and the group owner.
@@ -210,16 +221,25 @@ async def quote_delete_command(update: Update, context: ContextTypes.DEFAULT_TYP
         await message.reply_text("Only the XYRON owner, the quote's author, or a group admin/owner can delete a quote.")
         return
 
-    if quote:
-        async with sessions.begin() as session:
-            current = await session.get(SavedGroupQuote, quote_id)
-            if current and current.chat_id == chat.id:
-                await session.execute(delete(SavedGroupQuoteVote).where(SavedGroupQuoteVote.quote_id == quote_id))
-                await session.execute(delete(SavedGroupQuoteSticker).where(
-                    SavedGroupQuoteSticker.quote_id == quote_id,
-                    SavedGroupQuoteSticker.chat_id == chat.id,
-                ))
-                await session.delete(current)
+    async with sessions.begin() as session:
+        await session.execute(
+            delete(SavedGroupQuoteVote).where(
+                SavedGroupQuoteVote.quote_id.in_(quote_ids)
+            )
+        )
+        await session.execute(
+            delete(SavedGroupQuoteSticker).where(
+                SavedGroupQuoteSticker.quote_id.in_(quote_ids),
+                SavedGroupQuoteSticker.chat_id == chat.id,
+            )
+        )
+        if quote:
+            await session.execute(
+                delete(SavedGroupQuote).where(
+                    SavedGroupQuote.id.in_(quote_ids),
+                    SavedGroupQuote.chat_id == chat.id,
+                )
+            )
 
     # Delete every tracked copy in this group, including the sticker being
     # replied to. Removing SavedGroupQuote prevents future auto-matches.
