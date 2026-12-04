@@ -1,4 +1,4 @@
-"""Group-scoped 30-day giveaway and Top 10 leaderboard."""
+"""Group-scoped 7-day giveaway and Top 10 leaderboard."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from app.database.models import GroupPolicy
 from app.services.group_policy import GroupPolicyRepository, _POLICY_CACHE
 from app.services.image_fonts import font_for_text
 
-DURATION = timedelta(days=30)
+DURATION = timedelta(days=7)
 PRIZE_LABELS = ("1 Month Premium", "₹150", "50 Telegram Stars")
 logger = logging.getLogger(__name__)
 
@@ -137,7 +137,7 @@ def _render_leaderboard(group_title, state, entries, ends_at, active, avatars):
     white, muted = (247, 247, 250), (171, 181, 204)
     gold, silver, bronze = (255, 218, 133), (221, 231, 246), (224, 166, 126)
     d.text((540, 65), "XYRON", font=_font(27, True), fill=(151, 164, 205), anchor="mm")
-    d.text((540, 130), "MONTHLY GIVEAWAY", font=_font(54, True), fill=white, anchor="mm")
+    d.text((540, 130), "WEEKLY GIVEAWAY", font=_font(54, True), fill=white, anchor="mm")
     d.text((540, 183), _remaining(ends_at) + " LEFT" if active else "GIVEAWAY ENDED · FINAL RESULTS", font=_font(23, True), fill=(123, 239, 183) if active else gold, anchor="mm")
     d.text((540, 222), group_title[:55], font=_fit(d, group_title[:55], 900, 22, True), fill=muted, anchor="mm")
     # Three prize panels.
@@ -189,13 +189,29 @@ def _render_leaderboard(group_title, state, entries, ends_at, active, avatars):
     out = BytesIO()
     image.save(out, format="PNG", optimize=True)
     out.seek(0)
-    out.name = "xyron-monthly-giveaway.png"
+    out.name = "xyron-weekly-giveaway.png"
     return out
 
 
 async def _state(context, chat_id):
     value = (await _repo(context).get(chat_id)).get("giveaway", {})
-    return value if isinstance(value, dict) else {}
+    if not isinstance(value, dict):
+        return {}
+
+    # Shorten any already-running 30-day event to the new seven-day limit.
+    # This makes the duration change apply to existing active giveaways too.
+    if value.get("active"):
+        started = _parse_time(value.get("started_at"))
+        current_end = _parse_time(value.get("ends_at"))
+        if started:
+            seven_day_end = started + DURATION
+            if current_end is None or current_end > seven_day_end:
+                value["ends_at"] = seven_day_end.isoformat()
+                if _now() >= seven_day_end:
+                    value["active"] = False
+                    value["ended_at"] = seven_day_end.isoformat()
+                await _save(context, chat_id, value)
+    return value
 
 
 async def _save(context, chat_id, state):
@@ -307,7 +323,7 @@ async def giveaway_callback_handler(update: Update, context: ContextTypes.DEFAUL
                  "flags": [], "recent": [], "last_text": "", "last_at": 0,
                  "messages": 0, "replies": 0, "distinct_replies": [], "alerted": False}
         members[key] = entry
-        confirmation = "✅ You're registered for this group's 30-day giveaway!"
+        confirmation = "✅ You're registered for this group's 7-day giveaway!"
     else:
         confirmation = "✅ Membership confirmed. Your existing points are active."
     entry.update(channel_ok=True, channel_checked_at=_now().timestamp(), channel_prompted=False,
@@ -355,7 +371,7 @@ async def giveaway_text_handler(update: Update, context: ContextTypes.DEFAULT_TY
                      "ends_at": (started + DURATION).isoformat(), "members": {}}
             await _save(context, chat.id, state)
             await message.reply_text(
-                "🎉 GROUP GIVEAWAY STARTED\nDuration: 30 days\n"
+                "🎉 GROUP GIVEAWAY STARTED\nDuration: 7 days\n"
                 "Prizes: 1 Month Premium · ₹150 · 50 Telegram Stars\n"
                 "Scoring: reply +1 · standalone text +0.5\n"
                 "Only messages in this group count. Old giveaway scores have been permanently cleared; daily leaderboard data is untouched."

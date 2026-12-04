@@ -9,8 +9,14 @@ import re
 import secrets
 import unicodedata
 from pathlib import Path
+from urllib.parse import urlparse
 
-from telethon.tl.functions.messages import GetBotCallbackAnswerRequest
+from telethon.errors import FloodWaitError, UserAlreadyParticipantError
+from telethon.tl.functions.channels import JoinChannelRequest
+from telethon.tl.functions.messages import (
+    GetBotCallbackAnswerRequest,
+    ImportChatInviteRequest,
+)
 from telethon.tl.types import PeerChannel
 
 log = logging.getLogger("xyron.music.songsx")
@@ -457,6 +463,60 @@ class SongsxSource:
             if lock and lock.locked():
                 lock.release()
 
+    @staticmethod
+    def _channel_invite_target(url: str) -> tuple[str, str] | None:
+        """Accept only Telegram channel invite/public-channel links from Songsx."""
+        try:
+            parsed = urlparse(str(url or "").strip())
+        except ValueError:
+            return None
+        if (parsed.hostname or "").lower() not in {"t.me", "www.t.me", "telegram.me"}:
+            return None
+        path = parsed.path.strip("/")
+        if path.startswith("+") and len(path) > 1:
+            return "invite", path[1:]
+        if path.startswith("joinchat/"):
+            invite_hash = path.split("/", 1)[1].strip("/")
+            return ("invite", invite_hash) if invite_hash else None
+        parts = [part for part in path.split("/") if part]
+        if len(parts) == 1 and parts[0].lower() not in {"c", "s", "share"}:
+            username = parts[0].lstrip("@")
+            if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,}", username):
+                return "public", username
+        return None
+
+    async def _join_required_channel(self, client, url: str) -> bool:
+        """Join a public or invite-only Telegram channel, with one short flood-wait retry."""
+        target = self._channel_invite_target(url)
+        if not target:
+            return False
+        kind, value = target
+        request = (
+            ImportChatInviteRequest(value)
+            if kind == "invite"
+            else JoinChannelRequest(value)
+        )
+        for attempt in range(2):
+            try:
+                await client(request)
+                log.info("Joined a Songsx-required Telegram channel (%s)", kind)
+                return True
+            except UserAlreadyParticipantError:
+                return True
+            except FloodWaitError as exc:
+                wait_seconds = int(getattr(exc, "seconds", 0) or 0)
+                if attempt or wait_seconds > 8:
+                    log.warning(
+                        "Songsx channel join deferred by Telegram flood wait (%ss)",
+                        wait_seconds,
+                    )
+                    return False
+                await asyncio.sleep(max(1, wait_seconds))
+            except Exception:
+                log.info("Could not join a Songsx-required Telegram channel", exc_info=True)
+                return False
+        return False
+
     async def resolve_selected(self, track: dict) -> dict:
         """Resolve Songsx selection while checking the channel cache concurrently."""
         if track.get("_cached_path") or track.get("_audio_message"):
@@ -478,27 +538,141 @@ class SongsxSource:
             try:
                 baseline = await client.get_messages(peer, limit=1)
                 baseline_id = baseline[0].id if baseline else context["message_id"]
+                initial_key = (context["message_id"], context["button_data"])
+                action_attempts = {initial_key: 1}
                 await client(GetBotCallbackAnswerRequest(
                     peer=peer, msg_id=context["message_id"], data=context["button_data"]
                 ))
-                deadline = asyncio.get_running_loop().time() + 40
+
+                # Songsx can answer with an audio message, a channel-join URL,
+                # or a "check subscription" callback. Advance that flow using
+                # the first actionable button only; never join arbitrary sites.
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + 40
+                last_progress = loop.time()
+                interactions = 1
+                joined_channels = 0
                 audio_message = None
-                while asyncio.get_running_loop().time() < deadline:
-                    selected = await client.get_messages(peer, ids=context["message_id"])
-                    if selected and self._is_audio(selected):
-                        audio_message = selected
-                        break
-                    recent = await client.get_messages(peer, limit=30)
-                    audio_message = next(
-                        (
-                            item for item in sorted(recent, key=lambda item: item.id)
-                            if item.id > baseline_id and self._is_audio(item)
-                        ),
-                        None,
-                    )
+
+                while loop.time() < deadline and interactions < 10:
+                    recent = await client.get_messages(peer, limit=20)
+                    recent = sorted(recent, key=lambda item: item.id)
+
+                    for item in reversed(recent):
+                        if item.id != context["message_id"] and item.id <= baseline_id:
+                            continue
+                        if self._is_audio(item):
+                            audio_message = item
+                            break
                     if audio_message:
                         break
-                    await asyncio.sleep(0.2)
+
+                    action = None
+                    now = loop.time()
+                    for item in reversed(recent):
+                        if item.id != context["message_id"] and item.id <= baseline_id:
+                            continue
+                        for row in (item.buttons or []):
+                            for button in row:
+                                label = (getattr(button, "text", "") or "").strip()
+                                data = getattr(button, "data", None)
+                                url = getattr(button, "url", None)
+
+                                if data:
+                                    key = (item.id, data)
+                                    attempts = action_attempts.get(key, 0)
+                                    is_verification = bool(re.search(
+                                        r"(check|verify|subscr|confirm|continue)",
+                                        label,
+                                        re.IGNORECASE,
+                                    ))
+                                    max_attempts = 3 if key == initial_key else (2 if is_verification else 1)
+                                    if attempts >= max_attempts:
+                                        continue
+                                    if attempts and now - last_progress < 4:
+                                        continue
+                                    # The original results keyboard may still be
+                                    # visible after selection. Never select a
+                                    # second track from that old results list.
+                                    if (
+                                        item.id == context["message_id"]
+                                        and key != initial_key
+                                        and not is_verification
+                                    ):
+                                        continue
+                                    action = ("callback", item, data, key)
+                                    break
+
+                                if url and joined_channels < 3:
+                                    key = ("url", item.id, url)
+                                    if key in action_attempts:
+                                        continue
+                                    if (
+                                        re.search(r"(join|channel|subscr)", label, re.IGNORECASE)
+                                        and self._channel_invite_target(url)
+                                    ):
+                                        action = ("join", item, url, key)
+                                        break
+                            if action:
+                                break
+                        if action:
+                            break
+
+                    if action:
+                        kind, item, value, key = action
+                        action_attempts[key] = action_attempts.get(key, 0) + 1
+                        interactions += 1
+                        if kind == "callback":
+                            try:
+                                await client(GetBotCallbackAnswerRequest(
+                                    peer=peer, msg_id=item.id, data=value
+                                ))
+                            except FloodWaitError as exc:
+                                wait_seconds = int(getattr(exc, "seconds", 0) or 0)
+                                if wait_seconds > 8:
+                                    log.warning(
+                                        "Songsx callback deferred by Telegram flood wait (%ss)",
+                                        wait_seconds,
+                                    )
+                                    break
+                                await asyncio.sleep(max(1, wait_seconds))
+                            except Exception:
+                                log.info(
+                                    "Songsx verification button click failed",
+                                    exc_info=True,
+                                )
+                        else:
+                            if await self._join_required_channel(client, value):
+                                joined_channels += 1
+                        last_progress = loop.time()
+                        continue
+
+                    # If Songsx did not advance after the first selection, retry
+                    # that same first-track button once, not the second result.
+                    if (
+                        action_attempts.get(initial_key, 0) < 3
+                        and now - last_progress >= 4
+                    ):
+                        action_attempts[initial_key] += 1
+                        interactions += 1
+                        try:
+                            await client(GetBotCallbackAnswerRequest(
+                                peer=peer,
+                                msg_id=context["message_id"],
+                                data=context["button_data"],
+                            ))
+                        except FloodWaitError as exc:
+                            wait_seconds = int(getattr(exc, "seconds", 0) or 0)
+                            if wait_seconds > 8:
+                                break
+                            await asyncio.sleep(max(1, wait_seconds))
+                        except Exception:
+                            log.info("Songsx first-track retry failed", exc_info=True)
+                        last_progress = loop.time()
+                        continue
+
+                    await asyncio.sleep(0.45)
+
                 if not audio_message:
                     raise TimeoutError("The selected track could not be prepared.")
                 return audio_message

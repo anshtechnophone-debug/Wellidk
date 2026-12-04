@@ -105,7 +105,11 @@ from app.modules.community.message_tools import (
 )
 from app.modules.quote_generator import quote_command
 from app.modules.quote_commands import quote_random_command, quote_top_command, quote_recall_handler
-from app.modules.quote_features import quote_auto_match_handler, quote_vote_callback
+from app.modules.quote_features import (
+    quote_auto_match_handler,
+    quote_delete_command,
+    quote_vote_callback,
+)
 from app.modules.games.board_handlers import (
     tictactoe_command,
     tttcancel_command,
@@ -484,6 +488,7 @@ def _register_general(application: Application) -> None:
         ("start", start_command),
         ("q", quote_command),
         ("d", quote_command),
+        ("dq", quote_delete_command),
         ("qrand", quote_random_command),
         ("qtop", quote_top_command),
         ("help", help_command),
