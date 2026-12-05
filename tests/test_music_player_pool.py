@@ -18,7 +18,7 @@ class _FakeClient:
         self.get_entity = AsyncMock(side_effect=ValueError("entity not cached"))
         self.imports = []
 
-    async def _get_dialogs(self):
+    async def _get_dialogs(self, limit=None):
         if not self.joined:
             return []
         return [SimpleNamespace(id=-100123, entity=self.entity)]
