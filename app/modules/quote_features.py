@@ -143,6 +143,71 @@ async def quote_delete_command(update: Update, context: ContextTypes.DEFAULT_TYP
     if chat.type not in {"group", "supergroup"}:
         await message.reply_text("Use /dq in the group where the quote was sent.")
         return
+
+    # Recovery path for legacy stickers whose original quote ID cannot be
+    # recovered from Telegram's old reply metadata.
+    if context.args and (context.args[0].casefold() == "list" or context.args[0].isdigit()):
+        settings = context.application.bot_data.get("settings")
+        owner_ids = set(getattr(settings, "owner_ids", ()) or ())
+        is_admin = user.id in owner_ids
+        if not is_admin:
+            try:
+                member = await context.bot.get_chat_member(chat.id, user.id)
+                is_admin = member.status in {"administrator", "creator"}
+            except TelegramError:
+                is_admin = False
+        if not is_admin:
+            await message.reply_text("Only the XYRON owner or a group admin can use quote recovery.")
+            return
+        sessions = context.application.bot_data.get("sessions")
+        if sessions is None:
+            await message.reply_text("Quote storage is temporarily unavailable.")
+            return
+        if context.args[0].casefold() == "list":
+            async with sessions() as session:
+                rows = (await session.scalars(
+                    select(SavedGroupQuote).where(SavedGroupQuote.chat_id == chat.id)
+                    .order_by(SavedGroupQuote.created_at.desc()).limit(30)
+                )).all()
+            if not rows:
+                await message.reply_text("No saved XYRON quotes remain in this group.")
+                return
+            lines = ["**SAVED XYRON QUOTES**"]
+            for row in rows:
+                preview = re.sub(r"\\s+", " ", row.quote_text).strip()
+                if len(preview) > 95:
+                    preview = preview[:92] + "..."
+                lines.append(f"ID {row.id} — {row.author_name}: {preview}")
+            lines.append("\\nDelete one with /dq ID")
+            await message.reply_text("\\n".join(lines), parse_mode="Markdown")
+            return
+        quote_id = int(context.args[0])
+        async with sessions() as session:
+            quote = await session.scalar(select(SavedGroupQuote).where(
+                SavedGroupQuote.id == quote_id, SavedGroupQuote.chat_id == chat.id
+            ))
+            sticker_ids = list((await session.scalars(select(SavedGroupQuoteSticker.message_id).where(
+                SavedGroupQuoteSticker.quote_id == quote_id, SavedGroupQuoteSticker.chat_id == chat.id
+            ))).all())
+        if not quote:
+            await message.reply_text("No saved quote with that ID exists in this group.")
+            return
+        async with sessions.begin() as session:
+            await session.execute(delete(SavedGroupQuoteVote).where(SavedGroupQuoteVote.quote_id == quote_id))
+            await session.execute(delete(SavedGroupQuoteSticker).where(
+                SavedGroupQuoteSticker.quote_id == quote_id, SavedGroupQuoteSticker.chat_id == chat.id
+            ))
+            await session.execute(delete(SavedGroupQuote).where(
+                SavedGroupQuote.id == quote_id, SavedGroupQuote.chat_id == chat.id
+            ))
+        for sticker_id in sticker_ids:
+            try:
+                await context.bot.delete_message(chat_id=chat.id, message_id=sticker_id)
+            except TelegramError:
+                logger.info("Could not delete recovered quote sticker chat_id=%s message_id=%s", chat.id, sticker_id, exc_info=True)
+        await message.reply_text(f"🗑️ Saved quote ID {quote_id} permanently deleted. It will no longer be auto-matched.")
+        return
+
     target = message.reply_to_message
     if not target or not target.sticker:
         await message.reply_text("Reply to a XYRON quote sticker with /dq.")
