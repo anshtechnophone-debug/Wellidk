@@ -688,6 +688,10 @@ class MusicPlugin:
                             "⚠️ Telegram rejected the temporary invite for the music player. "
                             "Please try /play again."
                         )
+                    elif isinstance(exc, RuntimeError) and (
+                        "rate-limit" in str(exc).lower() or "rate limited" in str(exc).lower()
+                    ):
+                        failure_message = "⏳ " + html.escape(str(exc))
                     else:
                         log.exception("Could not start queued music track")
                         failure_message = (
