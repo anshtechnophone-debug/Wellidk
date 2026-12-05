@@ -75,4 +75,4 @@ async def test_invite_is_imported_only_after_membership_check_fails():
     assert member.id == 123
     assert len(client.imports) == 1
     assert isinstance(client.imports[0], ImportChatInviteRequest)
-    assert client.get_permissions.await_count == 2
+    assert client.get_permissions.await_count == 1
