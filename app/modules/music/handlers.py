@@ -320,8 +320,9 @@ class MusicPlugin:
         if not await self._require_membership(update):
             return True
         if not await self._can_control(update.effective_chat, update.effective_user):
-            # Rate-limit command rejections per user and group to prevent chat spam.
-            key = (int(update.effective_chat.id), int(update.effective_user.id))
+            # One cooldown per group prevents repeated denial messages from
+            # different members (and concurrent commands) flooding the chat.
+            key = int(update.effective_chat.id)
             now = time.monotonic()
             if now - self._permission_notice_at.get(key, 0) >= 30:
                 self._permission_notice_at[key] = now
