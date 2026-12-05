@@ -299,42 +299,6 @@ async def _ranking_name(context, chat_id: int, user_id: int) -> str | None:
 
     sessions = bot_data.get("sessions")
 
-    # First try the Bot API in every group where this player actually earned
-    # WordSeek points, not merely the group where /wordrank was requested.
-    if sessions is not None:
-        try:
-            async with sessions() as db:
-                scored_chats = await db.scalars(
-                    select(WordGameScore.chat_id)
-                    .where(WordGameScore.user_id == user_id)
-                    .group_by(WordGameScore.chat_id)
-                    .order_by(func.max(WordGameScore.created_at).desc())
-                    .limit(12)
-                )
-                chat_ids = [int(value) for value in scored_chats]
-        except Exception:
-            logger.debug("Could not load WordSeek score groups for user %s", user_id, exc_info=True)
-            chat_ids = []
-    else:
-        chat_ids = []
-
-    for lookup_chat_id in dict.fromkeys([chat_id, *chat_ids]):
-        try:
-            member = await context.bot.get_chat_member(lookup_chat_id, user_id)
-            user = member.user
-            label = user.full_name or getattr(user, "username", None)
-            if label:
-                profile = {
-                    "first_name": getattr(user, "first_name", "") or "",
-                    "last_name": getattr(user, "last_name", "") or "",
-                    "username": getattr(user, "username", None),
-                    "label": label,
-                }
-                cache[user_id] = (now_mono + 60, profile)
-                return label
-        except Exception:
-            continue
-
     # The music player accounts are already-authenticated Telethon user
     # sessions. Their entity caches can resolve users that the bot has never
     # seen directly, without logging in another account or scanning all groups.
@@ -397,6 +361,43 @@ async def _ranking_name(context, chat_id: int, user_id: int) -> str | None:
             continue
         except Exception:
             logger.debug("Music account could not resolve WordSeek user %s", user_id, exc_info=True)
+
+
+    # First try the Bot API in every group where this player actually earned
+    # WordSeek points, not merely the group where /wordrank was requested.
+    if sessions is not None:
+        try:
+            async with sessions() as db:
+                scored_chats = await db.scalars(
+                    select(WordGameScore.chat_id)
+                    .where(WordGameScore.user_id == user_id)
+                    .group_by(WordGameScore.chat_id)
+                    .order_by(func.max(WordGameScore.created_at).desc())
+                    .limit(12)
+                )
+                chat_ids = [int(value) for value in scored_chats]
+        except Exception:
+            logger.debug("Could not load WordSeek score groups for user %s", user_id, exc_info=True)
+            chat_ids = []
+    else:
+        chat_ids = []
+
+    for lookup_chat_id in dict.fromkeys([chat_id, *chat_ids]):
+        try:
+            member = await context.bot.get_chat_member(lookup_chat_id, user_id)
+            user = member.user
+            label = user.full_name or getattr(user, "username", None)
+            if label:
+                profile = {
+                    "first_name": getattr(user, "first_name", "") or "",
+                    "last_name": getattr(user, "last_name", "") or "",
+                    "username": getattr(user, "username", None),
+                    "label": label,
+                }
+                cache[user_id] = (now_mono + 60, profile)
+                return label
+        except Exception:
+            continue
 
     # Fall back to XYRON's durable profile index and recent group history.
     if sessions is not None:
