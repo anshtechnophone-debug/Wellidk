@@ -282,7 +282,6 @@ async def _ranking_name(context, chat_id: int, user_id: int) -> str | None:
     the account as deleted. An unavailable profile is not treated as deleted.
     """
     from datetime import UTC, datetime
-    import asyncio
     import time
 
     from sqlalchemy import delete, func, select
