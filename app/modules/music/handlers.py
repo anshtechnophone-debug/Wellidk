@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import aiohttp
+from telethon.errors import FloodWaitError, InviteHashExpiredError
 from telegram import Chat, Update
 from telegram.constants import ChatMemberStatus
 from telegram.ext import (
@@ -337,21 +338,39 @@ class MusicPlugin:
             raise RuntimeError("Music playback is available in groups, not private chats.")
         if not self.accounts.clients:
             raise RuntimeError("No voice-player account is connected. Ask the owner to use /addaccount.")
-        invite = await self.bot.create_chat_invite_link(
-            chat_id,
-            member_limit=1,
-            expire_date=datetime.now(timezone.utc) + timedelta(minutes=5),
-            name="XYRON Music voice player",
+
+        # Most playback requests reuse the same player account in the group.
+        # Check membership first so we do not create/import a fresh invite per track.
+        member = await self.calls.ensure_member(
+            chat_id, preferred_client=preferred_client
         )
-        try:
-            return await self.calls.ensure_member(
-                chat_id, invite.invite_link, preferred_client=preferred_client
+        if member is not None:
+            return member
+
+        # A short-lived invite is created only for an account that is not yet in
+        # the group. Retry an expired invite once with a newly generated link.
+        for attempt in range(2):
+            invite = await self.bot.create_chat_invite_link(
+                chat_id,
+                member_limit=1,
+                expire_date=datetime.now(timezone.utc) + timedelta(minutes=5),
+                name="XYRON Music voice player",
             )
-        finally:
             try:
-                await self.bot.revoke_chat_invite_link(chat_id, invite.invite_link)
-            except Exception:
-                log.debug("Could not revoke temporary music invite", exc_info=True)
+                return await self.calls.ensure_member(
+                    chat_id, invite.invite_link, preferred_client=preferred_client
+                )
+            except InviteHashExpiredError:
+                if attempt:
+                    raise
+                log.warning("Temporary music invite expired for group %s; generating a fresh invite", chat_id)
+            finally:
+                try:
+                    await self.bot.revoke_chat_invite_link(chat_id, invite.invite_link)
+                except Exception:
+                    log.debug("Could not revoke temporary music invite", exc_info=True)
+
+        raise RuntimeError("Could not create a valid temporary invite for the music player.")
 
     @staticmethod
     def _fmt_time(seconds):
@@ -562,18 +581,42 @@ class MusicPlugin:
                 try:
                     await self._start_track(chat_id, track, message_id)
                     return
-                except Exception:
+                except Exception as exc:
                     failed_track = self.players.pop(chat_id, None)
                     await self._cancel_track_stream(failed_track)
                     if not self.is_music_enabled(chat_id):
                         status_message_id = None
                         break
-                    log.exception("Could not start queued music track")
+
+                    track_name = html.escape(str(track.get("name", "track")))
+                    if isinstance(exc, FloodWaitError):
+                        wait_seconds = max(1, int(getattr(exc, "seconds", 1)))
+                        log.warning(
+                            "Telegram rate-limited the voice-player join for group %s; retry after %s seconds",
+                            chat_id, wait_seconds,
+                        )
+                        failure_message = (
+                            f"⏳ Telegram is temporarily limiting the music player account. "
+                            f"Try /play again in about {wait_seconds} seconds."
+                        )
+                    elif isinstance(exc, InviteHashExpiredError):
+                        log.warning(
+                            "Telegram rejected the temporary music invite for group %s",
+                            chat_id, exc_info=True,
+                        )
+                        failure_message = (
+                            "⚠️ Telegram rejected the temporary invite for the music player. "
+                            "Please try /play again."
+                        )
+                    else:
+                        log.exception("Could not start queued music track")
+                        failure_message = (
+                            f"⚠️ Could not start <b>{track_name}</b>. "
+                            "The voice player could not join the group or start the audio stream. "
+                            "Please try again."
+                        )
                     await self.bot.send_message(
-                        chat_id,
-                        f"⚠️ Could not start <b>{html.escape(str(track.get('name', 'track')))}</b>. "
-                        "Please check the voice chat and try again.",
-                        parse_mode="HTML",
+                        chat_id, failure_message, parse_mode="HTML"
                     )
                     status_message_id = None
                 finally:

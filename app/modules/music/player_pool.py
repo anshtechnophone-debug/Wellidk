@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from telethon.errors import UserAlreadyParticipantError
+from telethon.errors import UserAlreadyParticipantError, UserNotParticipantError
 from telethon.tl.functions.messages import ImportChatInviteRequest
 from pytgcalls import PyTgCalls
 from pytgcalls.types import AudioQuality, MediaStream
@@ -24,6 +24,7 @@ class MultiCallPool:
         self._searching_clients = set()
         self._search_released = asyncio.Event()
         self._search_released.set()
+        self._membership_locks = {}
 
     def set_handoff_handler(self, handler):
         self._handoff_handler = handler
@@ -174,19 +175,34 @@ class MultiCallPool:
                     return instance
         raise RuntimeError("All voice-player accounts are currently busy. Please try again shortly.")
 
-    async def ensure_member(self, chat_id, invite_link, preferred_client=None):
+    async def ensure_member(self, chat_id, invite_link=None, preferred_client=None):
+        """Check player membership first; consume an invite only when joining is needed."""
         await self._instance_for(chat_id, allocate=True, preferred_client=preferred_client)
         client = self.clients[self.chat_to_slot[chat_id]]
-        invite_hash = invite_link.rstrip("/").split("/")[-1].split("?")[0].lstrip("+")
-        if not invite_hash or invite_hash.lower() == "joinchat":
-            raise RuntimeError("Telegram returned an invalid group invite link.")
-        me = await client.get_me()
-        try:
-            await client(ImportChatInviteRequest(invite_hash))
-        except UserAlreadyParticipantError:
-            pass
-        await client.get_entity(chat_id)
-        return me
+        lock_key = (id(client), int(chat_id))
+        lock = self._membership_locks.setdefault(lock_key, asyncio.Lock())
+
+        async with lock:
+            me = await client.get_me()
+            try:
+                await client.get_permissions(chat_id, me)
+                return me
+            except UserNotParticipantError:
+                if not invite_link:
+                    return None
+
+            invite_hash = invite_link.rstrip("/").split("/")[-1].split("?")[0].lstrip("+")
+            if not invite_hash or invite_hash.lower() == "joinchat":
+                raise RuntimeError("Telegram returned an invalid group invite link.")
+
+            try:
+                await client(ImportChatInviteRequest(invite_hash))
+            except UserAlreadyParticipantError:
+                pass
+
+            # Verify the account actually joined before PyTgCalls attempts playback.
+            await client.get_permissions(chat_id, me)
+            return me
 
     @staticmethod
     def _build_media_stream(source, volume=100, start_at=0):
