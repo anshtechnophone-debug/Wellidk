@@ -256,6 +256,8 @@ COMMANDS = (
         True,
     ),
     CommandInfo("play", "Play a track in the group voice chat", "/play <song name>", "Music"),
+    CommandInfo("offmusic", "Permanently disable music in this group and stop playback/clear the queue", "/offmusic", "Music", owner_only=True),
+    CommandInfo("onmusic", "Re-enable music in this group", "/onmusic", "Music", owner_only=True),
     CommandInfo("myplaylist", "Open your personal music playlist", "/myplaylist", "Music"),
     CommandInfo("pause", "Pause music playback", "/pause", "Music", True),
     CommandInfo("resume", "Resume music playback", "/resume", "Music", True),
