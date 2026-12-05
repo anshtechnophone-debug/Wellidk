@@ -362,6 +362,11 @@ class MusicPlugin:
             if cooldowns.get(id(client), 0) <= now
         ]
         if not available:
+            if not ordered:
+                raise RuntimeError(
+                    "All voice-player accounts are currently busy in other groups. "
+                    "Please try again shortly."
+                )
             remaining = max(1, int(min(cooldowns.get(id(c), now + 1) for c in ordered) - now))
             raise RuntimeError(
                 f"All voice-player accounts are temporarily rate-limited. "
