@@ -178,7 +178,7 @@ class MultiCallPool:
     async def _resolve_chat_entity(self, client, chat_id):
         """Resolve a group's full Telethon entity from the account's dialog list."""
         try:
-            dialogs = await client.get_dialogs()
+            dialogs = await client.get_dialogs(limit=None)
         except Exception:
             dialogs = []
         for dialog in dialogs:
