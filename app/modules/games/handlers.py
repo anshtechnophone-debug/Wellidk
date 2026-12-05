@@ -330,7 +330,7 @@ async def _ranking_name(context, chat_id: int, user_id: int) -> str | None:
                     "username": getattr(user, "username", None),
                     "label": label,
                 }
-                cache[user_id] = (now_mono + 21600, profile)
+                cache[user_id] = (now_mono + 60, profile)
                 return label
         except Exception:
             continue
@@ -416,7 +416,7 @@ async def _ranking_name(context, chat_id: int, user_id: int) -> str | None:
                     first_name, last_name, username = found
                     label = " ".join(part for part in (first_name, last_name) if part).strip()
                     if label:
-                        cache[user_id] = (now_mono + 1800, {"label": label})
+                        cache[user_id] = (now_mono + 60, {"label": label})
                         return label
                     if username:
                         label = f"@{username}"
@@ -441,7 +441,7 @@ async def _ranking_name(context, chat_id: int, user_id: int) -> str | None:
 
     # Telegram profile links still work even when no display name is exposed.
     fallback = f"User {user_id}"
-    cache[user_id] = (now_mono + 300, {"label": fallback})
+    cache[user_id] = (now_mono + 30, {"label": fallback})
     return fallback
 
 async def _ranking_text(context, chat_id: int, period: str, scope: str, length: int) -> str:
