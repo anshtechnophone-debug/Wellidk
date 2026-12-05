@@ -276,13 +276,16 @@ def _ranking_keyboard(period: str = "all", scope: str = "chat", length: int = 4)
 
 
 async def _ranking_name(context, chat_id: int, user_id: int) -> str:
-    """Resolve a leaderboard user to a real display name when Telegram/history knows it."""
+    """Resolve a leaderboard user from Telegram or any saved group-history record."""
     try:
         member = await context.bot.get_chat_member(chat_id, user_id)
         if member.user.full_name:
             return member.user.full_name
     except Exception:
         pass
+
+    # Global rankings include players from many groups. Looking only in the
+    # current chat loses names for users who earned points elsewhere.
     sessions = context.application.bot_data.get("sessions")
     if sessions is not None:
         try:
@@ -292,10 +295,7 @@ async def _ranking_name(context, chat_id: int, user_id: int) -> str:
             async with sessions() as db:
                 row = await db.execute(
                     select(GroupMessage.display_name, GroupMessage.username)
-                    .where(
-                        GroupMessage.chat_id == chat_id,
-                        GroupMessage.user_id == user_id,
-                    )
+                    .where(GroupMessage.user_id == user_id)
                     .order_by(GroupMessage.sent_at.desc())
                     .limit(1)
                 )
@@ -307,7 +307,7 @@ async def _ranking_name(context, chat_id: int, user_id: int) -> str:
                 if username:
                     return f"@{username}"
         except Exception:
-            pass
+            logger.debug("Could not resolve WordSeek leaderboard profile for user %s", user_id, exc_info=True)
     return f"User {user_id}"
 
 
