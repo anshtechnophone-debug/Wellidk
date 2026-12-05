@@ -333,7 +333,7 @@ async def _ranking_name(context, chat_id: int, user_id: int) -> str | None:
                     "username": username,
                     "label": label,
                 }
-                cache[user_id] = (now_mono + 21600, profile)
+                cache[user_id] = (now_mono + 60, profile)
                 if sessions is not None:
                     current = datetime.now(UTC)
                     async with sessions.begin() as db:
@@ -421,7 +421,7 @@ async def _ranking_name(context, chat_id: int, user_id: int) -> str | None:
                         return label
                     if username:
                         label = f"@{username}"
-                        cache[user_id] = (now_mono + 1800, {"label": label})
+                        cache[user_id] = (now_mono + 60, {"label": label})
                         return label
 
                 row = await db.execute(
@@ -435,7 +435,7 @@ async def _ranking_name(context, chat_id: int, user_id: int) -> str | None:
                 display_name, username = history_profile
                 label = display_name or (f"@{username}" if username else None)
                 if label:
-                    cache[user_id] = (now_mono + 1800, {"label": label})
+                    cache[user_id] = (now_mono + 60, {"label": label})
                     return label
         except Exception:
             logger.debug("Could not resolve WordSeek leaderboard profile for user %s", user_id, exc_info=True)
