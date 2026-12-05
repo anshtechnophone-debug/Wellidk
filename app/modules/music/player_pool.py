@@ -177,13 +177,24 @@ class MultiCallPool:
 
     async def _resolve_chat_entity(self, client, chat_id):
         """Resolve a group's full Telethon entity from the account's dialog list."""
+        from telethon.utils import get_peer_id
+
+        target_chat_id = int(chat_id)
         try:
             dialogs = await client.get_dialogs(limit=None)
         except Exception:
             dialogs = []
         for dialog in dialogs:
-            if getattr(dialog, "id", None) == int(chat_id):
-                return dialog.entity
+            entity = getattr(dialog, "entity", None)
+            if entity is None:
+                continue
+            try:
+                # Dialog.id is commonly the positive raw channel ID, while
+                # Bot API chat IDs use the signed -100... representation.
+                if get_peer_id(entity) == target_chat_id:
+                    return entity
+            except (TypeError, ValueError):
+                continue
         # A previous request may already have populated Telethon's entity cache.
         try:
             return await client.get_entity(chat_id)
