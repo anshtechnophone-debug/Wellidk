@@ -334,65 +334,107 @@ class MusicPlugin:
         return False
 
     async def _ensure_player_in_group(self, chat_id: int, preferred_client=None):
+        """Join with any healthy voice account; isolate Telegram FloodWaits per account."""
         if chat_id >= 0:
             raise RuntimeError("Music playback is available in groups, not private chats.")
-        if not self.accounts.clients:
+        clients = list(self.accounts.clients)
+        if not clients:
             raise RuntimeError("No voice-player account is connected. Ask the owner to use /addaccount.")
 
-        # Reuse membership whenever possible; never make an account re-import an
-        # invite just because Telethon's local dialog/entity cache is stale.
-        member = await self.calls.ensure_member(
-            chat_id, preferred_client=preferred_client
-        )
-        if member is not None:
-            return member
-
-        # Prefer Bot API addChatMember. The bot already needs invite_users rights
-        # to create links, and this avoids a separate MTProto ImportChatInvite
-        # request (the operation Telegram is currently FloodWait-limiting).
-        client = self.calls.clients[self.calls.chat_to_slot[chat_id]]
-        player = await client.get_me()
-        try:
-            await self.bot.add_chat_member(chat_id=chat_id, user_id=player.id)
-        except Exception as exc:
-            # The account may already have joined between the membership check
-            # and addChatMember. Re-check before falling back to an invite.
-            log.info(
-                "Bot API could not add music player %s to group %s; rechecking membership: %s",
-                player.id, chat_id, exc,
-            )
-
-        member = await self.calls.ensure_member(
-            chat_id, preferred_client=client
-        )
-        if member is not None:
-            return member
-
-        # Fallback only when Bot API addition did not establish membership.
-        # Do not retry expired invites: repeated imports can trigger FloodWait.
-        invite = await self.bot.create_chat_invite_link(
-            chat_id,
-            member_limit=1,
-            expire_date=datetime.now(timezone.utc) + timedelta(minutes=5),
-            name="XYRON Music voice player",
-        )
-        try:
-            member = await self.calls.ensure_member(
-                chat_id, invite.invite_link, preferred_client=client
-            )
-            if member is None:
-                raise RuntimeError("Music player membership could not be confirmed after joining.")
-            return member
-        except InviteHashExpiredError as exc:
+        now = time.monotonic()
+        cooldowns = getattr(self, "_player_join_cooldowns", {})
+        ordered = ([preferred_client] if preferred_client in clients else []) + [
+            client for client in clients if client is not preferred_client
+        ]
+        available = [
+            client for client in ordered
+            if cooldowns.get(id(client), 0) <= now
+        ]
+        if not available:
+            remaining = max(1, int(min(cooldowns.get(id(c), now + 1) for c in ordered) - now))
             raise RuntimeError(
-                "Telegram rejected the temporary music invite. Check the bot's invite-users permission "
-                "and add the music player account to the group manually if needed."
-            ) from exc
-        finally:
+                f"All voice-player accounts are temporarily rate-limited. "
+                f"Please try again in about {remaining} seconds."
+            )
+
+        failures = []
+        for client in available:
+            invite = None
             try:
-                await self.bot.revoke_chat_invite_link(chat_id, invite.invite_link)
-            except Exception:
-                log.debug("Could not revoke temporary music invite", exc_info=True)
+                # Existing membership is checked first; no invite is created unless needed.
+                member = await self.calls.ensure_member(chat_id, preferred_client=client)
+                if member is not None:
+                    return member
+
+                player = await client.get_me()
+                try:
+                    await self.bot.add_chat_member(chat_id=chat_id, user_id=player.id)
+                except Exception as exc:
+                    log.info(
+                        "Bot API could not add voice player %s to group %s; checking membership: %s",
+                        player.id, chat_id, exc,
+                    )
+
+                member = await self.calls.ensure_member(chat_id, preferred_client=client)
+                if member is not None:
+                    return member
+
+                invite = await self.bot.create_chat_invite_link(
+                    chat_id,
+                    member_limit=1,
+                    expire_date=datetime.now(timezone.utc) + timedelta(minutes=5),
+                    name="XYRON Music voice player",
+                )
+                member = await self.calls.ensure_member(
+                    chat_id, invite.invite_link, preferred_client=client
+                )
+                if member is None:
+                    raise RuntimeError("Music player membership could not be confirmed after joining.")
+                return member
+            except FloodWaitError as exc:
+                wait_seconds = max(1, int(getattr(exc, "seconds", 1)))
+                cooldowns[id(client)] = time.monotonic() + wait_seconds
+                self._player_join_cooldowns = cooldowns
+                log.warning(
+                    "Voice player %s is FloodWait-limited for %ss in group %s; rotating account",
+                    getattr(client, "_xyron_account_id", "unknown"), wait_seconds, chat_id,
+                )
+                await self.calls.release_slot(chat_id)
+                failures.append(f"FloodWait {wait_seconds}s")
+            except InviteHashExpiredError:
+                log.warning("Temporary music invite expired for group %s; rotating account", chat_id)
+                await self.calls.release_slot(chat_id)
+                failures.append("invite expired")
+            except Exception as exc:
+                log.warning(
+                    "Voice player could not join group %s; rotating account: %s",
+                    chat_id, type(exc).__name__,
+                )
+                await self.calls.release_slot(chat_id)
+                failures.append(type(exc).__name__)
+            finally:
+                if invite is not None:
+                    try:
+                        await self.bot.revoke_chat_invite_link(chat_id, invite.invite_link)
+                    except Exception:
+                        log.debug("Could not revoke temporary music invite", exc_info=True)
+
+        # All candidate accounts failed. Report the most useful remaining cooldown.
+        now = time.monotonic()
+        waits = [
+            max(0, int(until - now))
+            for until in cooldowns.values()
+            if until > now
+        ]
+        if waits:
+            raise RuntimeError(
+                f"No voice-player account could join this group. Telegram is rate-limiting "
+                f"the available accounts; retry in about {min(waits)} seconds."
+            )
+        raise RuntimeError(
+            "No voice-player account could join this group. Check that the bot can invite "
+            "members and that the connected player accounts are allowed to access the group."
+        )
 
     @staticmethod
     def _fmt_time(seconds):
