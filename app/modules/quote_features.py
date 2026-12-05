@@ -188,6 +188,32 @@ async def quote_delete_command(update: Update, context: ContextTypes.DEFAULT_TYP
                 break
 
     if quote_id is None:
+        # Legacy stickers may lack both the persisted mapping and vote buttons.
+        # Only admins/owner may remove a bot-authored sticker; never guess which
+        # saved quote record it belongs to.
+        try:
+            bot_user = await context.bot.get_me()
+        except TelegramError:
+            bot_user = None
+        if (bot_user and target.from_user and target.from_user.id == bot_user.id
+                and (is_owner or is_group_admin)):
+            try:
+                await context.bot.delete_message(chat_id=chat.id, message_id=target.message_id)
+                await message.reply_text(
+                    "🗑️ Legacy XYRON quote sticker deleted. Its old saved quote record "
+                    "could not be identified, so it may still be eligible for auto-matching."
+                )
+                logger.info(
+                    "Deleted legacy untracked quote sticker chat_id=%s message_id=%s by user_id=%s",
+                    chat.id, target.message_id, user.id,
+                )
+            except TelegramError:
+                logger.warning(
+                    "Could not delete legacy quote sticker chat_id=%s message_id=%s",
+                    chat.id, target.message_id, exc_info=True,
+                )
+                await message.reply_text("I couldn't delete that legacy quote sticker. Check my delete-message permission.")
+            return
         await message.reply_text("That sticker isn't a saved XYRON quote.")
         return
 
