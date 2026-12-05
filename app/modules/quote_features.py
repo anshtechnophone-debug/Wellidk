@@ -174,12 +174,12 @@ async def quote_delete_command(update: Update, context: ContextTypes.DEFAULT_TYP
                 return
             lines = ["**SAVED XYRON QUOTES**"]
             for row in rows:
-                preview = re.sub(r"\\s+", " ", row.quote_text).strip()
+                preview = re.sub(r"\s+", " ", row.quote_text).strip()
                 if len(preview) > 95:
                     preview = preview[:92] + "..."
                 lines.append(f"ID {row.id} — {row.author_name}: {preview}")
-            lines.append("\\nDelete one with /dq ID")
-            await message.reply_text("\\n".join(lines), parse_mode="Markdown")
+            lines.append("\nDelete one with /dq ID")
+            await message.reply_text("\n".join(lines), parse_mode="Markdown")
             return
         quote_id = int(context.args[0])
         async with sessions() as session:
