@@ -13,7 +13,15 @@ class _FakeClient:
         self.joined = joined
         self.get_me = AsyncMock(return_value=SimpleNamespace(id=123))
         self.get_permissions = AsyncMock(side_effect=self._get_permissions)
+        self.entity = SimpleNamespace(id=3801913218)
+        self.get_dialogs = AsyncMock(side_effect=self._get_dialogs)
+        self.get_entity = AsyncMock(side_effect=ValueError("entity not cached"))
         self.imports = []
+
+    async def _get_dialogs(self):
+        if not self.joined:
+            return []
+        return [SimpleNamespace(id=-100123, entity=self.entity)]
 
     async def _get_permissions(self, _chat_id, _user):
         if not self.joined:
