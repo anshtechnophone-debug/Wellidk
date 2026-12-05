@@ -175,8 +175,23 @@ class MultiCallPool:
                     return instance
         raise RuntimeError("All voice-player accounts are currently busy. Please try again shortly.")
 
+    async def _resolve_chat_entity(self, client, chat_id):
+        """Resolve a group's full Telethon entity from the account's dialog list."""
+        try:
+            dialogs = await client.get_dialogs()
+        except Exception:
+            dialogs = []
+        for dialog in dialogs:
+            if getattr(dialog, "id", None) == int(chat_id):
+                return dialog.entity
+        # A previous request may already have populated Telethon's entity cache.
+        try:
+            return await client.get_entity(chat_id)
+        except (ValueError, TypeError):
+            return None
+
     async def ensure_member(self, chat_id, invite_link=None, preferred_client=None):
-        """Check player membership first; consume an invite only when joining is needed."""
+        """Check membership with a resolved entity; join only when an invite is supplied."""
         await self._instance_for(chat_id, allocate=True, preferred_client=preferred_client)
         client = self.clients[self.chat_to_slot[chat_id]]
         lock_key = (id(client), int(chat_id))
@@ -184,24 +199,46 @@ class MultiCallPool:
 
         async with lock:
             me = await client.get_me()
-            try:
-                await client.get_permissions(chat_id, me)
-                return me
-            except UserNotParticipantError:
-                if not invite_link:
-                    return None
+            entity = await self._resolve_chat_entity(client, chat_id)
+            if entity is not None:
+                try:
+                    await client.get_permissions(entity, me)
+                    return me
+                except UserNotParticipantError:
+                    pass
+            if not invite_link:
+                return None
 
             invite_hash = invite_link.rstrip("/").split("/")[-1].split("?")[0].lstrip("+")
             if not invite_hash or invite_hash.lower() == "joinchat":
                 raise RuntimeError("Telegram returned an invalid group invite link.")
 
             try:
-                await client(ImportChatInviteRequest(invite_hash))
+                updates = await client(ImportChatInviteRequest(invite_hash))
             except UserAlreadyParticipantError:
-                pass
+                updates = None
 
-            # Verify the account actually joined before PyTgCalls attempts playback.
-            await client.get_permissions(chat_id, me)
+            # Telegram often returns the joined channel entity in Updates.chats.
+            if updates is not None:
+                from telethon.utils import get_peer_id
+                for joined_chat in getattr(updates, "chats", ()):
+                    try:
+                        if get_peer_id(joined_chat) == int(chat_id):
+                            entity = joined_chat
+                            break
+                    except (TypeError, ValueError):
+                        continue
+
+            if entity is None:
+                entity = await self._resolve_chat_entity(client, chat_id)
+            if entity is None:
+                raise RuntimeError(
+                    "The voice-player account could not resolve the group after joining. "
+                    "Check that the account is still a member and can access the group."
+                )
+
+            # Never pass a bare -100... ID to get_permissions: Telethon needs an access hash.
+            await client.get_permissions(entity, me)
             return me
 
     @staticmethod
