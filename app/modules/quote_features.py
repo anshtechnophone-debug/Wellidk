@@ -188,9 +188,27 @@ async def quote_delete_command(update: Update, context: ContextTypes.DEFAULT_TYP
                 break
 
     if quote_id is None:
-        # Legacy stickers may lack both the persisted mapping and vote buttons.
-        # Only admins/owner may remove a bot-authored sticker; never guess which
-        # saved quote record it belongs to.
+        # Older manually-created quote stickers may have no mapping/buttons.
+        # Their Telegram reply chain can still point to the original /q command,
+        # which in turn replies to the quoted source message.
+        replied = getattr(target, "reply_to_message", None)
+        original_source = getattr(replied, "reply_to_message", None) if replied else None
+        source_message_id = getattr(original_source, "message_id", None)
+        if source_message_id:
+            async with sessions() as session:
+                candidates = list((await session.scalars(
+                    select(SavedGroupQuote.id).where(
+                        SavedGroupQuote.chat_id == chat.id,
+                        SavedGroupQuote.source_message_id == source_message_id,
+                    )
+                )).all())
+            if len(candidates) == 1:
+                quote_id = candidates[0]
+
+    if quote_id is None:
+        # No reliable quote record could be associated with this legacy sticker.
+        # Admins/owner may still remove the visible bot-authored sticker, but
+        # do not guess at a saved quote based on its appearance.
         try:
             bot_user = await context.bot.get_me()
         except TelegramError:
@@ -200,8 +218,8 @@ async def quote_delete_command(update: Update, context: ContextTypes.DEFAULT_TYP
             try:
                 await context.bot.delete_message(chat_id=chat.id, message_id=target.message_id)
                 await message.reply_text(
-                    "🗑️ Legacy XYRON quote sticker deleted. Its old saved quote record "
-                    "could not be identified, so it may still be eligible for auto-matching."
+                    "🗑️ Sticker deleted, but XYRON couldn't identify its old saved quote record. "
+                    "It may still be eligible for auto-matching."
                 )
                 logger.info(
                     "Deleted legacy untracked quote sticker chat_id=%s message_id=%s by user_id=%s",
