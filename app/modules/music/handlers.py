@@ -339,38 +339,60 @@ class MusicPlugin:
         if not self.accounts.clients:
             raise RuntimeError("No voice-player account is connected. Ask the owner to use /addaccount.")
 
-        # Most playback requests reuse the same player account in the group.
-        # Check membership first so we do not create/import a fresh invite per track.
+        # Reuse membership whenever possible; never make an account re-import an
+        # invite just because Telethon's local dialog/entity cache is stale.
         member = await self.calls.ensure_member(
             chat_id, preferred_client=preferred_client
         )
         if member is not None:
             return member
 
-        # A short-lived invite is created only for an account that is not yet in
-        # the group. Retry an expired invite once with a newly generated link.
-        for attempt in range(2):
-            invite = await self.bot.create_chat_invite_link(
-                chat_id,
-                member_limit=1,
-                expire_date=datetime.now(timezone.utc) + timedelta(minutes=5),
-                name="XYRON Music voice player",
+        # Prefer Bot API addChatMember. The bot already needs invite_users rights
+        # to create links, and this avoids a separate MTProto ImportChatInvite
+        # request (the operation Telegram is currently FloodWait-limiting).
+        client = preferred_client or self.accounts.clients[0]
+        player = await client.get_me()
+        try:
+            await self.bot.add_chat_member(chat_id=chat_id, user_id=player.id)
+        except Exception as exc:
+            # The account may already have joined between the membership check
+            # and addChatMember. Re-check before falling back to an invite.
+            log.info(
+                "Bot API could not add music player %s to group %s; rechecking membership: %s",
+                player.id, chat_id, exc,
             )
-            try:
-                return await self.calls.ensure_member(
-                    chat_id, invite.invite_link, preferred_client=preferred_client
-                )
-            except InviteHashExpiredError:
-                if attempt:
-                    raise
-                log.warning("Temporary music invite expired for group %s; generating a fresh invite", chat_id)
-            finally:
-                try:
-                    await self.bot.revoke_chat_invite_link(chat_id, invite.invite_link)
-                except Exception:
-                    log.debug("Could not revoke temporary music invite", exc_info=True)
 
-        raise RuntimeError("Could not create a valid temporary invite for the music player.")
+        member = await self.calls.ensure_member(
+            chat_id, preferred_client=client
+        )
+        if member is not None:
+            return member
+
+        # Fallback only when Bot API addition did not establish membership.
+        # Do not retry expired invites: repeated imports can trigger FloodWait.
+        invite = await self.bot.create_chat_invite_link(
+            chat_id,
+            member_limit=1,
+            expire_date=datetime.now(timezone.utc) + timedelta(minutes=5),
+            name="XYRON Music voice player",
+        )
+        try:
+            member = await self.calls.ensure_member(
+                chat_id, invite.invite_link, preferred_client=client
+            )
+            if member is None:
+                raise RuntimeError("Music player membership could not be confirmed after joining.")
+            return member
+        except InviteHashExpiredError as exc:
+            raise RuntimeError(
+                "Telegram rejected the temporary music invite. Check the bot's invite-users permission "
+                "and add the music player account to the group manually if needed."
+            ) from exc
+        finally:
+            try:
+                await self.bot.revoke_chat_invite_link(chat_id, invite.invite_link)
+            except Exception:
+                log.debug("Could not revoke temporary music invite", exc_info=True)
 
     @staticmethod
     def _fmt_time(seconds):
