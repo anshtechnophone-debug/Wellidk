@@ -343,9 +343,20 @@ class MusicPlugin:
 
         now = time.monotonic()
         cooldowns = getattr(self, "_player_join_cooldowns", {})
-        ordered = ([preferred_client] if preferred_client in clients else []) + [
-            client for client in clients if client is not preferred_client
-        ]
+        assigned_slot = self.calls.chat_to_slot.get(chat_id)
+        if assigned_slot is not None:
+            # A group must keep its currently allocated account; never inspect a different
+            # account while the pool still maps this chat to the first one.
+            ordered = [self.calls.clients[assigned_slot]]
+        else:
+            ordered = ([preferred_client] if preferred_client in clients else []) + [
+                client for client in clients if client is not preferred_client
+            ]
+            ordered = [
+                client for client in ordered
+                if not self.calls.is_client_busy(client)
+                and client not in self.calls._searching_clients
+            ]
         available = [
             client for client in ordered
             if cooldowns.get(id(client), 0) <= now
