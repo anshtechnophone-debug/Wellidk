@@ -213,6 +213,7 @@ async def quote_delete_command(update: Update, context: ContextTypes.DEFAULT_TYP
         await message.reply_text("Reply to a XYRON quote sticker with /dq.")
         return
 
+    logger.info("Quote delete requested chat_id=%s command_message_id=%s target_message_id=%s target_file_unique_id=%s", chat.id, message.message_id, target.message_id, getattr(target.sticker, "file_unique_id", None))
     settings = context.application.bot_data.get("settings")
     owner_ids = set(getattr(settings, "owner_ids", ()) or ())
     is_owner = user.id in owner_ids
@@ -269,6 +270,8 @@ async def quote_delete_command(update: Update, context: ContextTypes.DEFAULT_TYP
                 )).all())
             if len(candidates) == 1:
                 quote_id = candidates[0]
+
+    logger.info("Quote delete resolution chat_id=%s target_message_id=%s resolved_quote_id=%s", chat.id, target.message_id, quote_id)
 
     if quote_id is None:
         # No reliable quote record could be associated with this legacy sticker.
@@ -342,13 +345,16 @@ async def quote_delete_command(update: Update, context: ContextTypes.DEFAULT_TYP
                 SavedGroupQuoteSticker.chat_id == chat.id,
             )
         )
+        deleted_quotes = 0
         if quote:
-            await session.execute(
+            result = await session.execute(
                 delete(SavedGroupQuote).where(
                     SavedGroupQuote.id.in_(quote_ids),
                     SavedGroupQuote.chat_id == chat.id,
                 )
             )
+            deleted_quotes = result.rowcount or 0
+    logger.info("Quote delete database result chat_id=%s target_message_id=%s quote_ids=%s deleted_quote_rows=%s tracked_stickers=%s", chat.id, target.message_id, quote_ids, deleted_quotes, len(sticker_message_ids))
 
     # Delete every tracked copy in this group, including the sticker being
     # replied to. Removing SavedGroupQuote prevents future auto-matches.
@@ -399,6 +405,7 @@ async def quote_auto_match_handler(update: Update, context: ContextTypes.DEFAULT
             best, best_score = quote, score
     if best is None:
         return
+    logger.info("Quote auto-match selected chat_id=%s incoming_message_id=%s quote_id=%s author=%r score=%.3f quote_text=%r", chat.id, message.message_id, best.id, best.author_name, best_score, best.quote_text[:180])
     async with sessions.begin() as session:
         current = await session.get(SavedGroupQuote, best.id)
         if not current or (current.last_auto_sent_at and current.last_auto_sent_at > cutoff):
@@ -411,5 +418,6 @@ async def quote_auto_match_handler(update: Update, context: ContextTypes.DEFAULT
         sticker = _render_sticker(data["text"], data["author_name"], data["username"], avatar_data, 0)
         sent = await context.bot.send_sticker(chat_id=chat.id, sticker=sticker, reply_to_message_id=message.message_id, allow_sending_without_reply=True, reply_markup=quote_keyboard(data["id"]))
         await save_quote_sticker(sessions, quote_id=data["id"], chat_id=chat.id, message_id=sent.message_id)
+        logger.info("Quote auto-match sticker sent chat_id=%s quote_id=%s sticker_message_id=%s", chat.id, data["id"], sent.message_id)
     except Exception:
         logger.exception("Automatic saved-quote response failed for chat_id=%s", chat.id)
