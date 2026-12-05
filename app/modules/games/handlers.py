@@ -275,25 +275,136 @@ def _ranking_keyboard(period: str = "all", scope: str = "chat", length: int = 4)
     ])
 
 
-async def _ranking_name(context, chat_id: int, user_id: int) -> str:
-    """Resolve a leaderboard user from Telegram's cached global user index."""
-    try:
-        member = await context.bot.get_chat_member(chat_id, user_id)
-        if member.user.full_name:
-            return member.user.full_name
-    except Exception:
-        pass
+async def _ranking_name(context, chat_id: int, user_id: int) -> str | None:
+    """Resolve global players through scored groups, cached profiles, and music sessions.
 
-    sessions = context.application.bot_data.get("sessions")
+    Returns None only when a connected Telegram user session positively identifies
+    the account as deleted. An unavailable profile is not treated as deleted.
+    """
+    from datetime import UTC, datetime
+    import asyncio
+    import time
+
+    from sqlalchemy import delete, func, select
+    from app.database.models import GlobalUser, WordGameScore
+
+    bot_data = context.application.bot_data
+    cache = bot_data.setdefault("wordseek_profile_cache", {})
+    cached = cache.get(user_id)
+    now_mono = time.monotonic()
+    if cached and cached[0] > now_mono:
+        if cached[1] == "deleted":
+            return None
+        if cached[1]:
+            return cached[1]
+
+    sessions = bot_data.get("sessions")
+
+    # First try the Bot API in every group where this player actually earned
+    # WordSeek points, not merely the group where /wordrank was requested.
     if sessions is not None:
         try:
-            from sqlalchemy import select
-            from app.database.models import GlobalUser
+            async with sessions() as db:
+                scored_chats = await db.scalars(
+                    select(WordGameScore.chat_id)
+                    .where(WordGameScore.user_id == user_id)
+                    .group_by(WordGameScore.chat_id)
+                    .order_by(func.max(WordGameScore.created_at).desc())
+                    .limit(12)
+                )
+                chat_ids = [int(value) for value in scored_chats]
+        except Exception:
+            logger.debug("Could not load WordSeek score groups for user %s", user_id, exc_info=True)
+            chat_ids = []
+    else:
+        chat_ids = []
+
+    for lookup_chat_id in dict.fromkeys([chat_id, *chat_ids]):
+        try:
+            member = await context.bot.get_chat_member(lookup_chat_id, user_id)
+            user = member.user
+            label = user.full_name or getattr(user, "username", None)
+            if label:
+                profile = {
+                    "first_name": getattr(user, "first_name", "") or "",
+                    "last_name": getattr(user, "last_name", "") or "",
+                    "username": getattr(user, "username", None),
+                    "label": label,
+                }
+                cache[user_id] = (now_mono + 21600, profile)
+                return label
+        except Exception:
+            continue
+
+    # The music player accounts are already-authenticated Telethon user
+    # sessions. Their entity caches can resolve users that the bot has never
+    # seen directly, without logging in another account or scanning all groups.
+    plugin = bot_data.get("music_plugin")
+    account_manager = getattr(plugin, "accounts", None)
+    for client in getattr(account_manager, "clients", ()) or ():
+        try:
+            if not client.is_connected():
+                continue
+            entity = await client.get_entity(user_id)
+            if int(getattr(entity, "id", 0) or 0) != user_id:
+                continue
+            if bool(getattr(entity, "deleted", False)):
+                cache[user_id] = (now_mono + 86400, "deleted")
+                if sessions is not None:
+                    async with sessions.begin() as db:
+                        await db.execute(delete(WordGameScore).where(WordGameScore.user_id == user_id))
+                        await db.execute(delete(GlobalUser).where(GlobalUser.user_id == user_id))
+                logger.info("Removed deleted Telegram user %s from WordSeek scores", user_id)
+                return None
+
+            first_name = getattr(entity, "first_name", None) or ""
+            last_name = getattr(entity, "last_name", None) or ""
+            username = getattr(entity, "username", None)
+            label = " ".join(part for part in (first_name, last_name) if part).strip()
+            if not label:
+                label = f"@{username}" if username else None
+            if label:
+                profile = {
+                    "first_name": first_name,
+                    "last_name": last_name,
+                    "username": username,
+                    "label": label,
+                }
+                cache[user_id] = (now_mono + 21600, profile)
+                if sessions is not None:
+                    current = datetime.now(UTC)
+                    async with sessions.begin() as db:
+                        saved = await db.get(GlobalUser, user_id)
+                        if saved is None:
+                            db.add(GlobalUser(
+                                user_id=user_id,
+                                username=username,
+                                first_name=first_name,
+                                last_name=last_name,
+                                is_bot=bool(getattr(entity, "bot", False)),
+                                seen_in_private=False,
+                                seen_in_groups=True,
+                                first_seen=current,
+                                last_seen=current,
+                            ))
+                        else:
+                            saved.username = username
+                            saved.first_name = first_name
+                            saved.last_name = last_name
+                            saved.last_seen = current
+                return label
+        except (ValueError, TypeError, KeyError):
+            # No access hash for this ID in this account's session cache.
+            continue
+        except Exception:
+            logger.debug("Music account could not resolve WordSeek user %s", user_id, exc_info=True)
+
+    # Fall back to XYRON's durable profile index and recent group history.
+    if sessions is not None:
+        try:
             from app.services.group_history import GroupMessage
 
             async with sessions() as db:
-                # GlobalUser is durable and spans groups/private chats; message
-                # history is deliberately short-lived and limited to one chat.
                 profile = await db.execute(
                     select(
                         GlobalUser.first_name,
@@ -304,13 +415,15 @@ async def _ranking_name(context, chat_id: int, user_id: int) -> str:
                 found = profile.first()
                 if found:
                     first_name, last_name, username = found
-                    display_name = " ".join(part for part in (first_name, last_name) if part).strip()
-                    if display_name:
-                        return display_name
+                    label = " ".join(part for part in (first_name, last_name) if part).strip()
+                    if label:
+                        cache[user_id] = (now_mono + 1800, {"label": label})
+                        return label
                     if username:
-                        return f"@{username}"
+                        label = f"@{username}"
+                        cache[user_id] = (now_mono + 1800, {"label": label})
+                        return label
 
-                # Compatibility fallback for users not yet present in global_users.
                 row = await db.execute(
                     select(GroupMessage.display_name, GroupMessage.username)
                     .where(GroupMessage.user_id == user_id)
@@ -320,14 +433,17 @@ async def _ranking_name(context, chat_id: int, user_id: int) -> str:
                 history_profile = row.first()
             if history_profile:
                 display_name, username = history_profile
-                if display_name:
-                    return display_name
-                if username:
-                    return f"@{username}"
+                label = display_name or (f"@{username}" if username else None)
+                if label:
+                    cache[user_id] = (now_mono + 1800, {"label": label})
+                    return label
         except Exception:
             logger.debug("Could not resolve WordSeek leaderboard profile for user %s", user_id, exc_info=True)
-    return f"User {user_id}"
 
+    # Telegram profile links still work even when no display name is exposed.
+    fallback = f"User {user_id}"
+    cache[user_id] = (now_mono + 300, {"label": fallback})
+    return fallback
 
 async def _ranking_text(context, chat_id: int, period: str, scope: str, length: int) -> str:
     rows = await _games(context).leaderboard(
@@ -342,12 +458,32 @@ async def _ranking_text(context, chat_id: int, period: str, scope: str, length: 
     if not rows:
         return title + "\n\nNo scores for these filters yet."
     names = []
-    for position, (user_id, points) in enumerate(rows, 1):
+    deleted_found = False
+    for user_id, points in rows:
         label = await _ranking_name(context, chat_id, user_id)
+        if label is None:
+            deleted_found = True
+            continue
+        position = len(names) + 1
         names.append(
             f'{position}. <a href="tg://user?id={user_id}">{escape(label)}</a> — <b>{points}</b> points'
         )
-    return title + "\n\n" + "\n".join(names)
+
+    # If a deleted account was purged, refill the top ten from the updated scores.
+    if deleted_found:
+        refreshed = await _games(context).leaderboard(
+            chat_id if scope == "chat" else None, period=period, length=length
+        )
+        names = []
+        for user_id, points in refreshed:
+            label = await _ranking_name(context, chat_id, user_id)
+            if label is None:
+                continue
+            position = len(names) + 1
+            names.append(
+                f'{position}. <a href="tg://user?id={user_id}">{escape(label)}</a> — <b>{points}</b> points'
+            )
+    return title + "\n\n" + ("\n".join(names) if names else "No active players for these filters yet.")
 
 
 async def _send_wordrank(target, context, period="all", scope="chat", length=4):
