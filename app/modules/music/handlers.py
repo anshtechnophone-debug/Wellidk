@@ -71,6 +71,7 @@ class MusicPlugin:
         # Cache channel membership to avoid a Telegram API lookup on every button tap.
         self._membership_cache = {}
         self._membership_notice_at = {}
+        self._permission_notice_at = {}
         self.search_cache = defaultdict(dict)
         self.http: aiohttp.ClientSession | None = None
         self._started = False
@@ -319,9 +320,14 @@ class MusicPlugin:
         if not await self._require_membership(update):
             return True
         if not await self._can_control(update.effective_chat, update.effective_user):
-            await update.effective_message.reply_text(
-                "⛔ Only group admins or the configured XYRON owner can control playback."
-            )
+            # Rate-limit command rejections per user and group to prevent chat spam.
+            key = (int(update.effective_chat.id), int(update.effective_user.id))
+            now = time.monotonic()
+            if now - self._permission_notice_at.get(key, 0) >= 30:
+                self._permission_notice_at[key] = now
+                await update.effective_message.reply_text(
+                    "⛔ Only group admins or the configured XYRON owner can control playback."
+                )
             return True
         return False
 
@@ -1171,18 +1177,23 @@ class MusicPlugin:
 
     async def player_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
-        await query.answer()
-        if not self.is_music_enabled(query.message.chat_id): return
+        if not self.is_music_enabled(query.message.chat_id):
+            await query.answer()
+            return
         if not await self._is_channel_member(query.from_user.id):
+            await query.answer()
             await self._callback_notice(query, "Join @xyronschannel before using music controls.")
             return
         chat = query.message.chat
         chat_id = chat.id
         if not await self._can_control(chat, query.from_user):
-            await self._callback_notice(
-                query, "Only group admins or the bot owner can control playback."
+            # Callback alerts are private to the tapping user; never post a group message.
+            await query.answer(
+                "Only group admins or the bot owner can control playback.",
+                show_alert=True,
             )
             return
+        await query.answer()
         action = query.data.rsplit(":", 1)[-1]
         try:
             if action == "queue":
