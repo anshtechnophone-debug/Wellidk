@@ -350,7 +350,7 @@ class MusicPlugin:
         # Prefer Bot API addChatMember. The bot already needs invite_users rights
         # to create links, and this avoids a separate MTProto ImportChatInvite
         # request (the operation Telegram is currently FloodWait-limiting).
-        client = preferred_client or self.accounts.clients[0]
+        client = self.calls.clients[self.calls.chat_to_slot[chat_id]]
         player = await client.get_me()
         try:
             await self.bot.add_chat_member(chat_id=chat_id, user_id=player.id)
