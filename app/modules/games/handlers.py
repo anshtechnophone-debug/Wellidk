@@ -276,7 +276,7 @@ def _ranking_keyboard(period: str = "all", scope: str = "chat", length: int = 4)
 
 
 async def _ranking_name(context, chat_id: int, user_id: int) -> str:
-    """Resolve a leaderboard user from Telegram or any saved group-history record."""
+    """Resolve a leaderboard user from Telegram's cached global user index."""
     try:
         member = await context.bot.get_chat_member(chat_id, user_id)
         if member.user.full_name:
@@ -284,24 +284,42 @@ async def _ranking_name(context, chat_id: int, user_id: int) -> str:
     except Exception:
         pass
 
-    # Global rankings include players from many groups. Looking only in the
-    # current chat loses names for users who earned points elsewhere.
     sessions = context.application.bot_data.get("sessions")
     if sessions is not None:
         try:
             from sqlalchemy import select
+            from app.database.models import GlobalUser
             from app.services.group_history import GroupMessage
 
             async with sessions() as db:
+                # GlobalUser is durable and spans groups/private chats; message
+                # history is deliberately short-lived and limited to one chat.
+                profile = await db.execute(
+                    select(
+                        GlobalUser.first_name,
+                        GlobalUser.last_name,
+                        GlobalUser.username,
+                    ).where(GlobalUser.user_id == user_id)
+                )
+                found = profile.first()
+                if found:
+                    first_name, last_name, username = found
+                    display_name = " ".join(part for part in (first_name, last_name) if part).strip()
+                    if display_name:
+                        return display_name
+                    if username:
+                        return f"@{username}"
+
+                # Compatibility fallback for users not yet present in global_users.
                 row = await db.execute(
                     select(GroupMessage.display_name, GroupMessage.username)
                     .where(GroupMessage.user_id == user_id)
                     .order_by(GroupMessage.sent_at.desc())
                     .limit(1)
                 )
-                found = row.first()
-            if found:
-                display_name, username = found
+                history_profile = row.first()
+            if history_profile:
+                display_name, username = history_profile
                 if display_name:
                     return display_name
                 if username:
