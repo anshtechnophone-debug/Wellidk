@@ -1,26 +1,42 @@
+from unittest.mock import AsyncMock, SimpleNamespace
+
+import pytest
+
 from app.modules.games.handlers import (
-    build_wordseek_inline_keyboard,
-    build_wordseek_rich_feedback,
+    _send_wordseek_keyboard_fallback,
+    _wordseek_feedback_text,
 )
 
 
-def test_wordseek_fallback_uses_disabled_colored_tiles_without_images():
-    keyboard = build_wordseek_inline_keyboard(
-        ("crane",), ("🟩🟨🟥🟥🟨",)
+def test_wordseek_feedback_renders_colored_letter_rows_as_text():
+    rendered = _wordseek_feedback_text(
+        5, ("crane",), ("🟩🟨🟥🟥🟨",), ending_text="Game complete."
     )
-    row = keyboard["inline_keyboard"][0]
 
-    assert len(row) == 5
-    assert row[0] == {"text": "C", "disabled": {}, "style": "success"}
-    assert row[1] == {"text": "🟨 R", "disabled": {}}
-    assert row[2] == {"text": "A", "disabled": {}, "style": "danger"}
-    assert all(tile["disabled"] == {} for tile in row)
+    assert "<b>5 LETTERS</b>" in rendered
+    assert "1/30 guesses" in rendered
+    assert "🟩C 🟨R 🟥A 🟥N 🟨E" in rendered
+    assert "Game complete." in rendered
 
 
-def test_wordseek_rich_feedback_uses_real_zero_width_unicode():
-    rendered = build_wordseek_rich_feedback(4, ("able",), ("🟩🟨🟥🟥",))
-    zero_width = ("\u200b", "\u200c", "\u200d", "\u2060", "\ufeff")
+@pytest.mark.asyncio
+async def test_wordseek_sender_uses_ptb_bot_api_without_manual_url():
+    message = SimpleNamespace(
+        chat_id=-100123,
+        message_id=456,
+        message_thread_id=None,
+    )
+    bot = SimpleNamespace(send_message=AsyncMock())
+    context = SimpleNamespace(bot=bot)
 
-    assert any(char in rendered for char in zero_width)
-    assert "\\u200b" not in rendered
-    assert "A" in rendered
+    await _send_wordseek_keyboard_fallback(
+        message, context, "<b>5 LETTERS</b>", ("crane",), ("🟩🟨🟥🟥🟨",)
+    )
+
+    bot.send_message.assert_awaited_once_with(
+        chat_id=-100123,
+        text="<b>5 LETTERS</b>",
+        parse_mode="HTML",
+        reply_to_message_id=456,
+        message_thread_id=None,
+    )
