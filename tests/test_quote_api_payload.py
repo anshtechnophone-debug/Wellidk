@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 from app.modules.quote_api_client import strip_quote_usernames
-from app.modules.quote_api_payload import build_quote_message, media_fields, serialize_entities
+from app.modules.quote_api_payload import build_history_message, build_quote_message, media_fields, serialize_entities
 
 
 def test_quote_message_keeps_display_name_but_never_sends_username():
@@ -102,3 +102,39 @@ def test_album_replaces_single_media_field():
     )
     assert len(message["album"]) == 2
     assert "media" not in message
+
+
+
+def test_history_quote_preserves_entities_and_media_only_messages():
+    payload = build_history_message(
+        {
+            "user_id": 101,
+            "name": "History Sender",
+            "text": "[photo]",
+            "render_text": "",
+            "entities": [{"type": "bold", "offset": 0, "length": 4}],
+            "media_type": "photo",
+            "media_file_id": "history-photo-id",
+            "media_width": 640,
+            "media_height": 480,
+        },
+        chat_id=-100123,
+    )
+    assert payload["text"] == ""
+    assert payload["entities"] == [{"type": "bold", "offset": 0, "length": 4}]
+    assert payload["media"]["file_id"] == "history-photo-id"
+    assert payload["media"]["width"] == 640
+
+
+def test_history_captioned_media_respects_media_flag():
+    item = {
+        "user_id": 101,
+        "name": "History Sender",
+        "text": "caption",
+        "media_type": "photo",
+        "media_file_id": "history-photo-id",
+    }
+    text_only = build_history_message(item, chat_id=-100123, include_media=False)
+    with_media = build_history_message(item, chat_id=-100123, include_media=True)
+    assert "media" not in text_only
+    assert with_media["media"]["file_id"] == "history-photo-id"
