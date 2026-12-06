@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import unicodedata
+from types import SimpleNamespace
 
 from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps
 from sqlalchemy import select
@@ -307,6 +308,38 @@ def _forwarded_author(message):
     )
 
 
+async def _resolve_hidden_forward_user(context, message):
+    """Resolve a hidden forward only when the display-name match is unique."""
+    origin = getattr(message, "forward_origin", None)
+    hidden_name = (
+        getattr(origin, "sender_user_name", None)
+        or getattr(message, "forward_sender_name", None)
+    )
+    if not hidden_name:
+        return None
+    parts = " ".join(str(hidden_name).split()).split(" ", 1)
+    first_name = parts[0]
+    last_name = parts[1] if len(parts) > 1 else None
+    sessions = context.application.bot_data.get("sessions")
+    if sessions is None:
+        return None
+    async with sessions() as session:
+        matches = (await session.scalars(
+            select(GlobalUser).where(
+                GlobalUser.first_name == first_name,
+                GlobalUser.last_name == last_name,
+            ).limit(2)
+        )).all()
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    return SimpleNamespace(
+        id=match.user_id,
+        full_name=" ".join(part for part in (match.first_name, match.last_name) if part),
+        username=None,
+    )
+
+
 async def _attach_history_avatars(context, messages):
     """Resolve profile photos concurrently but cap Bot API calls per quote."""
     semaphore = asyncio.Semaphore(3)
@@ -507,9 +540,7 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             output_type = "stories"
             format_explicit = True
         elif lower in {"h", "hidden"}:
-            # QuotLy uses this for hidden-forward sender lookup, not anonymity.
-            # Keep the sender's display name visible.
-            pass
+            resolve_hidden_forward = True
         elif lower == "rate":
             rate_requested = True
         elif lower in {"rp", "pr"}:
@@ -560,6 +591,10 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
 
     user = _forwarded_author(source)
+    if resolve_hidden_forward:
+        resolved = await _resolve_hidden_forward_user(context, source)
+        if resolved is not None:
+            user = resolved
     if not user:
         await command_message.reply_text("I can only quote messages with a visible Telegram sender.")
         return
