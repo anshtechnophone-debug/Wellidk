@@ -31,6 +31,7 @@ COMMANDS = (
     CommandInfo("qs", "Save a replied sticker to your XYRON sticker pack", "/qs [emoji] (reply)", "Quotes"),
     CommandInfo("qd", "Remove a replied sticker from your sticker pack", "/qd (reply)", "Quotes"),
     CommandInfo("qpos", "Move a replied sticker within your sticker pack", "/qpos <position> (reply)", "Quotes"),
+    CommandInfo("qsettings", "Configure quote appearance, media, privacy and ratings", "/qsettings", "Quotes", admin=True),
     CommandInfo("help", "Browse commands by category", "/help", "Help and About"),
     CommandInfo("about", "About XYRON", "/about", "Help and About"),
     CommandInfo("ping", "Check bot responsiveness", "/ping", "General"),
