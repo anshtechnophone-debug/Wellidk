@@ -45,6 +45,7 @@ class MusicPlugin:
         self.media_dir.mkdir(parents=True, exist_ok=True)
         self.calls = MultiCallPool()
         self.calls.set_handoff_handler(self._handle_player_handoff)
+        self._priority_player_lock = asyncio.Lock()
         self.accounts = AccountManager(
             bot=self.bot,
             call_pool=self.calls,
@@ -344,13 +345,28 @@ class MusicPlugin:
         now = time.monotonic()
         cooldowns = getattr(self, "_player_join_cooldowns", {})
         assigned_slot = self.calls.chat_to_slot.get(chat_id)
-        if assigned_slot is not None:
-            # A group must keep its currently allocated account; never inspect a different
-            # account while the pool still maps this chat to the first one.
+
+        if chat_id == -1003801913218:
+            # The first configured voice account is dedicated to the primary group.
+            # If it is serving another group, deliberately move it here on /play.
+            dedicated_client = clients[0]
+            async with self._priority_player_lock:
+                busy_chat_id = self.calls.slot_to_chat.get(0)
+                if busy_chat_id is not None and busy_chat_id != chat_id:
+                    await self.calls.leave_call(busy_chat_id)
+                    await self._handle_player_handoff(busy_chat_id, chat_id)
+                    log.info(
+                        "Dedicated music player handed off from group %s to priority group %s",
+                        busy_chat_id, chat_id,
+                    )
+                assigned_slot = self.calls.chat_to_slot.get(chat_id)
+                ordered = [dedicated_client]
+        elif assigned_slot is not None:
+            # Keep an existing non-priority group's current account.
             ordered = [self.calls.clients[assigned_slot]]
         else:
-            ordered = ([preferred_client] if preferred_client in clients else []) + [
-                client for client in clients if client is not preferred_client
+            ordered = ([preferred_client] if preferred_client in clients[1:] else []) + [
+                client for client in clients[1:] if client is not preferred_client
             ]
             ordered = [
                 client for client in ordered
@@ -362,9 +378,15 @@ class MusicPlugin:
             if cooldowns.get(id(client), 0) <= now
         ]
         if not available:
+            if chat_id == -1003801913218:
+                remaining = max(1, int(cooldowns.get(id(ordered[0]), now + 1) - now))
+                raise RuntimeError(
+                    f"The dedicated voice-player account is temporarily rate-limited. "
+                    f"Please try again in about {remaining} seconds."
+                )
             if not ordered:
                 raise RuntimeError(
-                    "All voice-player accounts are currently busy in other groups. "
+                    "All available voice-player accounts are currently busy in other groups. "
                     "Please try again shortly."
                 )
             remaining = max(1, int(min(cooldowns.get(id(c), now + 1) for c in ordered) - now))
