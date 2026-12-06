@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+import time
 import unicodedata
 from datetime import UTC, datetime, timedelta
 from html import escape
@@ -241,13 +243,61 @@ async def _clear_legacy_giveaways(context):
     await repo.set_value(0, "giveaway_v2_migrated", True)
 
 
-async def _channel_member(context, user_id):
-    channel = getattr(context.application.bot_data["settings"], "music_channel", "@xyronschannel")
+async def _fetch_channel_membership(context, channel, user_id):
+    """Return (is_member, request_succeeded), with a hard upper bound on API wait."""
     try:
-        member = await context.bot.get_chat_member(channel, user_id)
-        return member.status in {"member", "administrator", "creator"} or bool(getattr(member, "is_member", False))
-    except TelegramError:
-        return False
+        member = await asyncio.wait_for(
+            context.bot.get_chat_member(channel, user_id),
+            timeout=10.0,
+        )
+    except (TelegramError, TimeoutError):
+        logger.warning("Giveaway channel membership lookup failed for user %s", user_id)
+        return False, False
+    return (
+        member.status in {"member", "administrator", "creator"}
+        or bool(getattr(member, "is_member", False)),
+        True,
+    )
+
+
+async def _channel_member(context, user_id, *, force_refresh=False):
+    """Cache Telegram membership checks and coalesce concurrent lookups per user."""
+    channel = getattr(context.application.bot_data["settings"], "music_channel", "@xyronschannel")
+    key = (str(channel).casefold(), int(user_id))
+    bot_data = context.application.bot_data
+    cache = bot_data.setdefault("giveaway_channel_membership_cache", {})
+    inflight = bot_data.setdefault("giveaway_channel_membership_inflight", {})
+    now = time.monotonic()
+
+    cached = cache.get(key)
+    if not force_refresh and cached and cached[0] > now:
+        return bool(cached[1])
+
+    task = inflight.get(key)
+    if task is None or task.done():
+        task = asyncio.create_task(_fetch_channel_membership(context, channel, user_id))
+        inflight[key] = task
+
+    try:
+        is_member, request_succeeded = await asyncio.shield(task)
+    finally:
+        if task.done() and inflight.get(key) is task:
+            inflight.pop(key, None)
+
+    # Successful membership results are safe to reuse briefly. A negative
+    # result has a shorter TTL so newly joined users are recognized quickly.
+    # Transient API failures are cached for only 2 seconds to avoid request storms.
+    ttl = 60.0 if is_member else (10.0 if request_succeeded else 2.0)
+    cache[key] = (time.monotonic() + ttl, is_member)
+
+    if len(cache) > 5000:
+        expired = [item for item, value in cache.items() if value[0] <= time.monotonic()]
+        for item in expired[:1000]:
+            cache.pop(item, None)
+        while len(cache) > 5000:
+            cache.pop(next(iter(cache)))
+
+    return is_member
 
 
 async def _eligible_group(context, chat):
@@ -307,7 +357,7 @@ async def giveaway_callback_handler(update: Update, context: ContextTypes.DEFAUL
     if not state.get("active") or not ends or _now() >= ends:
         await query.answer("This giveaway has ended.", show_alert=True)
         return
-    if not await _channel_member(context, user.id):
+    if not await _channel_member(context, user.id, force_refresh=True):
         await query.answer("Join XYRON's channel first.", show_alert=True)
         try:
             await _prompt_channel(context, user.id, chat_id)
@@ -536,10 +586,11 @@ async def giveaway_text_handler(update: Update, context: ContextTypes.DEFAULT_TY
             except TelegramError:
                 logger.exception("Unable to notify owner about giveaway disqualification")
         return
-    await _save(context, chat.id, state)
-    if risk >= 30 and not entry.get("alerted"):
+    notify_review = risk >= 30 and not entry.get("alerted")
+    if notify_review:
         entry["alerted"] = True
-        await _save(context, chat.id, state)
+    await _save(context, chat.id, state)
+    if notify_review:
         for owner_id in context.application.bot_data["settings"].owner_ids:
             try:
                 await context.bot.send_message(owner_id, f"⚠️ GROUP GIVEAWAY REVIEW\nUser: {user.full_name} · ID {user.id}\nGroup: {chat.title} ({chat.id})\nRisk: {risk}/100\nSignals: {', '.join(entry['flags'][-4:])}")
