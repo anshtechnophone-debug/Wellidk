@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.database.models import GlobalUser
+from app.database.models import GlobalUser, KnownUser
 from app.database.session import create_database, initialize_schema
 from app.modules.quote_generator import _recent_group_messages, _render_sticker, _resolve_hidden_forward_user, _resolve_quote_sender
 from app.services.activity_log import ActivityEvent
