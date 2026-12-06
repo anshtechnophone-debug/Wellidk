@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import os
@@ -298,9 +299,65 @@ def _forwarded_author(message):
     origin = getattr(message, "forward_origin", None)
     return (
         getattr(origin, "sender_user", None)
+        or getattr(origin, "chat", None)
+        or getattr(origin, "sender_chat", None)
         or getattr(message, "forward_from", None)
+        or getattr(message, "forward_from_chat", None)
         or getattr(message, "from_user", None)
     )
+
+
+async def _attach_history_avatars(context, messages):
+    """Resolve profile photos concurrently but cap Bot API calls per quote."""
+    semaphore = asyncio.Semaphore(3)
+
+    async def attach(item):
+        user_id = int(item.get("from", {}).get("id") or 0)
+        if user_id <= 0:
+            return
+        async with semaphore:
+            photo_id = await _user_avatar_file_id(context, user_id)
+        if photo_id:
+            item["from"]["photo"] = {"big_file_id": photo_id}
+            item["avatar"] = True
+
+    await asyncio.gather(*(attach(item) for item in messages))
+
+
+async def _recent_album_items(context, chat_id: int, media_group_id: str):
+    """Recover album siblings captured by the activity collector."""
+    sessions = context.application.bot_data.get("sessions")
+    if sessions is None or not media_group_id:
+        return []
+    async with sessions() as session:
+        rows = (await session.scalars(
+            select(ActivityEvent)
+            .where(
+                ActivityEvent.chat_id == chat_id,
+                ActivityEvent.event_type == "message",
+            )
+            .order_by(ActivityEvent.message_id.desc())
+            .limit(50)
+        )).all()
+    items = []
+    for row in rows:
+        try:
+            details = __import__("json").loads(row.details or "{}")
+        except (TypeError, ValueError):
+            continue
+        if str(details.get("media_group_id") or "") != str(media_group_id):
+            continue
+        file_id = details.get("media_file_id")
+        kind = details.get("media_type")
+        if not file_id or kind not in {"photo", "video", "animation"}:
+            continue
+        item = {"file_id": file_id, "type": kind}
+        for field in ("media_width", "media_height", "media_duration"):
+            if details.get(field) is not None:
+                item[field.removeprefix("media_")] = details[field]
+        items.append((row.message_id or 0, item))
+    items.sort(key=lambda pair: pair[0])
+    return [item for _, item in items[:10]]
 
 
 async def _download_quote_media(context, message):
@@ -484,13 +541,18 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await command_message.reply_text("Reply to a message with /q, or forward a message to me in private chat.")
         return
 
-    user = _forwarded_author(source) if forwarded_directly else source.from_user
+    user = _forwarded_author(source)
     if not user:
         await command_message.reply_text("I can only quote messages with a visible Telegram sender.")
         return
 
     quote_text = _message_quote_text(source)
-    author_name = user.full_name
+    author_name = (
+        getattr(user, "full_name", None)
+        or getattr(user, "title", None)
+        or getattr(getattr(source, "forward_origin", None), "sender_user_name", None)
+        or "Unknown user"
+    )
     render_messages = None
     if count > 1:
         if command_message.chat.type not in {"group", "supergroup"}:
@@ -540,10 +602,17 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if bool(group_settings.get("partial_mode", False)) and len(quote_text) > 320:
         quote_text = quote_text[:317].rstrip() + "…"
     if render_messages is None:
-        avatar_file_id = await _user_avatar_file_id(context, user.id)
-        api_text = quote_text
-        if include_media and not text_only:
-            api_text = (getattr(source, "text", None) or getattr(source, "caption", None) or "").strip()
+        avatar_file_id = await _user_avatar_file_id(context, user.id) if user.id > 0 else None
+        source_text = (getattr(source, "text", None) or getattr(source, "caption", None) or "").strip()
+        source_has_media = any(getattr(source, field, None) for field in (
+            "photo", "video", "animation", "sticker", "voice", "video_note", "audio", "document"
+        ))
+        media_for_api = (include_media and not text_only) or (source_has_media and not source_text)
+        api_text = source_text if media_for_api else quote_text
+        album = []
+        media_group_id = getattr(source, "media_group_id", None)
+        if media_for_api and media_group_id:
+            album = await _recent_album_items(context, command_message.chat_id, media_group_id)
         render_messages = [build_quote_message(
             user_id=user.id,
             display_name=author_name,
@@ -552,11 +621,14 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             entities=(getattr(source, "entities", None) or getattr(source, "caption_entities", None)),
             avatar_file_id=avatar_file_id,
             source_message=source,
-            include_media=include_media and not text_only,
+            include_media=media_for_api,
             crop_media=crop_media,
             reply_message=reply_preview_message,
+            album=album,
             hide_sender=hide_sender,
         )]
+    elif count > 1 and not hide_sender:
+        await _attach_history_avatars(context, render_messages)
 
     reply_markup = None
     quote_id = None
@@ -569,16 +641,14 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             source_message_id=source.message_id,
             author_id=user.id,
             author_name=author_name,
-            username=user.username,
+            username=getattr(user, "username", None),
             quote_text=quote_text,
         )
         if ratings_enabled:
             reply_markup = quote_keyboard(quote_id)
 
     try:
-        emoji_brand = {"classic": "apple", "minimal": "google", "bold": "twitter"}.get(
-            str(group_settings.get("emoji_style", "classic")), "apple"
-        )
+        emoji_brand = str(group_settings.get("emoji_brand", "apple"))
         sticker = await render_quotly(
             {
                 "backgroundColor": background_color or "#292232",
