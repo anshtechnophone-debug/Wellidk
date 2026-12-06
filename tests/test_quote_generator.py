@@ -6,7 +6,7 @@ import pytest
 
 from app.database.models import GlobalUser
 from app.database.session import create_database, initialize_schema
-from app.modules.quote_generator import _recent_group_messages, _render_sticker
+from app.modules.quote_generator import _recent_group_messages, _render_sticker, _resolve_hidden_forward_user
 from app.services.activity_log import ActivityEvent
 
 
@@ -60,3 +60,32 @@ def test_quote_renderer_can_produce_png_and_webp():
     assert png.read(8) == b"\x89PNG\r\n\x1a\n"
     assert webp.read(4) == b"RIFF"
     assert webp.read(4) != b""
+
+
+
+@pytest.mark.asyncio
+async def test_hidden_forward_lookup_requires_one_exact_display_name_match():
+    engine, sessions = create_database("sqlite+aiosqlite:///:memory:")
+    try:
+        await initialize_schema(engine)
+        now = datetime.now(UTC)
+        async with sessions.begin() as session:
+            session.add(GlobalUser(
+                user_id=909, username="must_not_be_rendered",
+                first_name="Hidden", last_name="Sender",
+                is_bot=False, seen_in_private=False, seen_in_groups=True,
+                first_seen=now, last_seen=now,
+            ))
+        context = SimpleNamespace(
+            application=SimpleNamespace(bot_data={"sessions": sessions})
+        )
+        message = SimpleNamespace(
+            forward_origin=SimpleNamespace(sender_user_name="Hidden Sender"),
+            forward_sender_name=None,
+        )
+        resolved = await _resolve_hidden_forward_user(context, message)
+        assert resolved.id == 909
+        assert resolved.full_name == "Hidden Sender"
+        assert resolved.username is None
+    finally:
+        await engine.dispose()
