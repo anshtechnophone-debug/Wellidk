@@ -41,3 +41,64 @@ def test_username_keys_are_removed_recursively():
         "from": {"name": "Display"},
         "replyMessage": {"from": {"name": "Reply"}},
     }
+
+
+
+def test_forward_attribution_uses_display_name_without_username():
+    origin_user = SimpleNamespace(id=77, full_name="Original Sender")
+    origin = SimpleNamespace(type="user", sender_user=origin_user, chat=None, sender_chat=None, sender_user_name=None)
+    source = SimpleNamespace(forward_origin=origin)
+    message = build_quote_message(
+        user_id=42,
+        display_name="Forwarder",
+        chat_id=-100123,
+        text="Forwarded text",
+        source_message=source,
+    )
+    assert message["forward"]["name"] == "Original Sender"
+    assert message["forward"]["label"] == "Forwarded from Original Sender"
+    assert "username" not in repr(message)
+
+
+def test_reply_preview_includes_media_thumbnail_reference():
+    photo = SimpleNamespace(file_id="reply-photo-id")
+    reply = SimpleNamespace(
+        from_user=SimpleNamespace(id=8, full_name="Reply Author"),
+        sender_chat=None,
+        text=None,
+        caption=None,
+        entities=[],
+        caption_entities=[],
+        photo=[photo],
+        sticker=None,
+        animation=None,
+        video=None,
+        video_note=None,
+        voice=None,
+        audio=None,
+        document=None,
+    )
+    message = build_quote_message(
+        user_id=42,
+        display_name="Sender",
+        chat_id=-100123,
+        text="Replying",
+        reply_message=reply,
+    )
+    assert message["replyMessage"]["name"] == "Reply Author"
+    assert message["replyMessage"]["media"] == {"kind": "photo", "fileId": "reply-photo-id"}
+
+
+def test_album_replaces_single_media_field():
+    message = build_quote_message(
+        user_id=42,
+        display_name="Sender",
+        chat_id=-100123,
+        text="Album caption",
+        album=[
+            {"file_id": "photo-1", "type": "photo", "width": 800, "height": 600},
+            {"file_id": "photo-2", "type": "photo", "width": 800, "height": 600},
+        ],
+    )
+    assert len(message["album"]) == 2
+    assert "media" not in message
