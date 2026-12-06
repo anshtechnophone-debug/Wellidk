@@ -6,9 +6,8 @@ services:
     container_name: xyron-quote-api
     restart: unless-stopped
     init: true
-    env_file:
-      - /etc/xyron/xyron.env
     environment:
+      BOT_TOKEN: ${BOT_TOKEN:?Set BOT_TOKEN with docker compose --env-file}
       NODE_ENV: production
       PORT: "3000"
       NODE_OPTIONS: --max-old-space-size=384
