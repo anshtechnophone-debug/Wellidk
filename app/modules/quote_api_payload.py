@@ -250,6 +250,8 @@ def build_quote_message(
     hide_sender: bool = False,
     include_forward: bool = True,
     resolved_forward_user: Any = None,
+    sender_colors: dict[str, Any] | None = None,
+    emoji_status: str | None = None,
 ) -> dict[str, Any]:
     """Build one message; usernames are never part of this schema."""
     sender: dict[str, Any] = {
@@ -257,6 +259,13 @@ def build_quote_message(
         "name": False if hide_sender else (display_name or "Unknown user"),
     }
     sender["photo"] = {"big_file_id": avatar_file_id} if avatar_file_id and not hide_sender else {}
+    if sender_colors:
+        if sender_colors.get("accentColorId") is not None:
+            sender["accentColorId"] = int(sender_colors["accentColorId"])
+        if sender_colors.get("backgroundEmojiId"):
+            sender["backgroundEmojiId"] = str(sender_colors["backgroundEmojiId"])
+    if emoji_status:
+        sender["emoji_status"] = str(emoji_status)
 
     result: dict[str, Any] = {
         "chatId": int(chat_id),
@@ -269,6 +278,10 @@ def build_quote_message(
         result.update(media_fields(source_message, enabled=include_media, crop=crop_media))
         if include_forward:
             result.update(_forward_fields(source_message, resolved_forward_user))
+        signature = getattr(source_message, "author_signature", None)
+        if signature:
+            result["senderTag"] = str(signature)
+            result["senderTagRole"] = "member"
     if album and len(album) > 1:
         result.pop("media", None)
         result.pop("mediaType", None)
@@ -314,6 +327,12 @@ def build_quote_message(
             "name": reply_name,
             "photo": {},
         }
+        accent_id = getattr(reply_author, "accent_color_id", None)
+        background_emoji_id = getattr(reply_author, "background_custom_emoji_id", None)
+        if accent_id is not None:
+            reply_from["accentColorId"] = int(accent_id)
+        if background_emoji_id:
+            reply_from["backgroundEmojiId"] = str(background_emoji_id)
         reply_text = (
             getattr(reply_message, "text", None)
             or getattr(reply_message, "caption", None)
