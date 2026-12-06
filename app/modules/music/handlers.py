@@ -353,7 +353,7 @@ class MusicPlugin:
             async with self._priority_player_lock:
                 busy_chat_id = self.calls.slot_to_chat.get(0)
                 if busy_chat_id is not None and busy_chat_id != chat_id:
-                    await self.calls.leave_call(busy_chat_id)
+                    await self._leave_call(busy_chat_id)
                     await self._handle_player_handoff(busy_chat_id, chat_id)
                     log.info(
                         "Dedicated music player handed off from group %s to priority group %s",
