@@ -88,7 +88,6 @@ def media_fields(message: Any, *, enabled: bool, crop: bool = False) -> dict[str
             "fileId": voice.file_id,
             "mimeType": getattr(voice, "mime_type", None),
         }
-        result["mediaType"] = "voice"
         return result
 
     audio = getattr(message, "audio", None)
@@ -349,5 +348,6 @@ def build_history_message(
                 "duration": item.get("media_duration"),
             }
         elif media_type == "voice":
+            result.pop("mediaType", None)
             result["voice"] = {"duration": int(item.get("media_duration") or 0)}
     return result
