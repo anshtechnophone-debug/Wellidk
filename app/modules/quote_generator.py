@@ -291,8 +291,29 @@ def _message_quote_text(message) -> str:
         return "[Voice message]"
     if getattr(message, "video_note", None):
         return "[Video message]"
+    if getattr(message, "audio", None):
+        return f"[Audio: {getattr(message.audio, 'title', None) or 'audio'}]"
     if getattr(message, "document", None):
         return f"[File: {message.document.file_name or 'document'}]"
+    poll = getattr(message, "poll", None)
+    if poll:
+        return f"📊 {poll.question}"
+    dice = getattr(message, "dice", None)
+    if dice:
+        return str(dice.emoji)
+    venue = getattr(message, "venue", None)
+    if venue:
+        return f"📍 {venue.title} — {venue.address}"
+    location = getattr(message, "location", None)
+    if location:
+        return f"📍 {location.latitude:.5f}, {location.longitude:.5f}"
+    contact = getattr(message, "contact", None)
+    if contact:
+        name = " ".join(part for part in (contact.first_name, contact.last_name) if part)
+        return f"👤 {name or 'Contact'} · {contact.phone_number}"
+    game = getattr(message, "game", None)
+    if game:
+        return f"🎮 {game.title}"
     return "[Telegram message]"
 
 
