@@ -169,6 +169,43 @@ def _forward_fields(message: Any) -> dict[str, Any]:
     return {"forward": {"label": label, "name": name or None, "from": source}}
 
 
+def _reply_label(reply: Any) -> str:
+    if getattr(reply, "photo", None):
+        return "Photo"
+    if getattr(reply, "sticker", None):
+        return "Sticker"
+    if getattr(reply, "animation", None):
+        return "GIF"
+    if getattr(reply, "video", None):
+        return "Video"
+    if getattr(reply, "video_note", None):
+        return "Video message"
+    if getattr(reply, "voice", None):
+        return "Voice message"
+    if getattr(reply, "audio", None):
+        return "Audio"
+    if getattr(reply, "document", None):
+        return getattr(reply.document, "file_name", None) or "File"
+    poll = getattr(reply, "poll", None)
+    if poll:
+        return f"📊 {poll.question}"
+    dice = getattr(reply, "dice", None)
+    if dice:
+        return str(dice.emoji)
+    venue = getattr(reply, "venue", None)
+    if venue:
+        return f"📍 {venue.title}"
+    location = getattr(reply, "location", None)
+    if location:
+        return "📍 Location"
+    contact = getattr(reply, "contact", None)
+    if contact:
+        return "👤 " + " ".join(
+            part for part in (contact.first_name, contact.last_name) if part
+        )
+    return "Message"
+
+
 def _reply_media(reply: Any) -> dict[str, Any] | None:
     for attr, kind in (("photo", "photo"), ("sticker", "sticker"),
                        ("animation", "animation"), ("video", "video"),
@@ -243,7 +280,7 @@ def build_quote_message(
         reply_text = (
             getattr(reply_message, "text", None)
             or getattr(reply_message, "caption", None)
-            or ""
+            or _reply_label(reply_message)
         )
         result["replyMessage"] = {
             "name": reply_name,
