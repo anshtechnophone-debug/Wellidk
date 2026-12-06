@@ -506,7 +506,7 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     reply_markup = None
     quote_id = None
     quote_private = bool(group_settings.get("privacy_enabled", False))
-    ratings_enabled = bool(group_settings.get("ratings_enabled", True)) or rate_requested
+    ratings_enabled = bool(group_settings.get("ratings_enabled", True))
     if command_message.chat.type in {"group", "supergroup"} and sessions and not quote_private:
         quote_id = await save_group_quote(
             sessions,
@@ -526,7 +526,7 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             author_name,
             user.username,
             avatar_data,
-            0,
+            {"classic": 0, "minimal": 1, "bold": 2}.get(str(group_settings.get("emoji_style", "classic")), 0),
             background_color=background_color,
             media_data=media_data,
             crop=crop_media,
