@@ -1,19 +1,36 @@
 # Third-Party Notices
 
-XYRON does not copy or adapt source code from the repositories reviewed in `docs/repository-audit.md`. The candidates informed architecture and feature boundaries only. No candidate repository's source files, assets, or schemas are distributed in this project.
+XYRON includes integrations with third-party software. Each component remains
+subject to its own license; XYRON's MIT license does not replace those terms.
 
-XYRON depends on upstream packages listed and version-pinned in `pyproject.toml`. Their licenses remain those of their respective authors. Review the package metadata/licenses of the installed distribution when producing a binary or container image; this file is not a complete bill of materials for transitive dependencies.
+## QuotLy renderer
 
-| Dependency | Version | License/notice |
-| --- | --- | --- |
-| python-telegram-bot | 22.6 | LGPL-3.0-or-later; see upstream project and installed package metadata |
-| SQLAlchemy | 2.0.44 | MIT; see upstream project |
-| aiosqlite | 0.21.0 | MIT; see upstream project |
-| asyncpg | 0.30.0 | Apache-2.0; see upstream project |
-| Alembic | 1.16.5 | MIT; see upstream project |
-| python-dotenv | 1.1.1 | BSD-3-Clause; see upstream project |
-| HTTPX | 0.28.1 | BSD-3-Clause; see upstream project |
+- Project: LyoSU/quote-api
+- Source: https://github.com/LyoSU/quote-api
+- Pinned revision: bdf1429964d818a274ca5cd9cd7ee24d728e44fb
+- License declared by upstream package metadata: MIT
+- The upstream renderer is built and run as a separate local service. Its source
+  is not copied into this repository. Keep upstream notices and license files
+  intact in the deployed checkout.
 
-Development-only packages (`pytest`, `pytest-asyncio`, and `ruff`) are declared as optional dependencies and are not required in a production install.
+## Python dependencies
 
-The project is distributed under the MIT License in `LICENSE`. That license applies to XYRON-authored code only and does not override third-party dependency terms.
+XYRON depends on packages declared in `pyproject.toml`. Their licenses remain
+those of their respective authors. Review installed package metadata and
+transitive dependency notices when redistributing a binary or container image.
+
+| Dependency | License/notice |
+| --- | --- |
+| python-telegram-bot | LGPL-3.0-or-later; see upstream project |
+| SQLAlchemy | MIT; see upstream project |
+| aiosqlite | MIT; see upstream project |
+| asyncpg | Apache-2.0; see upstream project |
+| Alembic | MIT; see upstream project |
+| python-dotenv | BSD-3-Clause; see upstream project |
+| HTTPX | BSD-3-Clause; see upstream project |
+
+Development-only packages (`pytest`, `pytest-asyncio`, and `ruff`) are
+optional and are not required in production.
+
+The project is distributed under the MIT License in `LICENSE`. That license
+applies to XYRON-authored code only.

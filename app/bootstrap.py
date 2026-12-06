@@ -365,6 +365,11 @@ async def collect_group_activity(
         media_type = "service"
     else:
         media_type = "text"
+    media_object = (
+        message.photo[-1] if message.photo
+        else message.video or message.animation or message.document or message.audio
+        or message.voice or message.video_note or message.sticker
+    )
     try:
         await ActivityLogRepository(sessions).record(
             chat_id=chat.id,
@@ -379,10 +384,25 @@ async def collect_group_activity(
             status="observed",
             details={
                 "text_or_caption": raw[:10000],
+                "entities": [
+                    entity.to_dict()
+                    for entity in (message.entities or message.caption_entities or [])
+                ],
                 "media_type": media_type,
                 "pinned_message_id": message.pinned_message.message_id
                 if message.pinned_message else None,
                 "has_attachment": attachment is not None,
+                "media_group_id": getattr(message, "media_group_id", None),
+                "media_file_id": getattr(media_object, "file_id", None),
+                "media_width": getattr(media_object, "width", None),
+                "media_height": getattr(media_object, "height", None),
+                "media_duration": getattr(media_object, "duration", None),
+                "media_file_name": getattr(media_object, "file_name", None),
+                "media_file_size": getattr(media_object, "file_size", None),
+                "media_title": getattr(media_object, "title", None),
+                "media_performer": getattr(media_object, "performer", None),
+                "media_is_animated": getattr(media_object, "is_animated", False),
+                "media_is_video": getattr(media_object, "is_video", False),
                 "reply_to_message_id": message.reply_to_message.message_id
                 if message.reply_to_message else None,
                 "date": message.date.isoformat() if message.date else None,

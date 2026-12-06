@@ -1,0 +1,27 @@
+services:
+  quote-api:
+    build:
+      context: https://github.com/LyoSU/quote-api.git#bdf1429964d818a274ca5cd9cd7ee24d728e44fb
+      dockerfile: Dockerfile
+    container_name: xyron-quote-api
+    restart: unless-stopped
+    init: true
+    environment:
+      BOT_TOKEN: ${BOT_TOKEN:?Set BOT_TOKEN with docker compose --env-file}
+      NODE_ENV: production
+      PORT: "3000"
+      NODE_OPTIONS: --max-old-space-size=384
+      TRUST_PROXY: "0"
+    ports:
+      - "127.0.0.1:3000:3000"
+    mem_limit: 768m
+    cpus: 0.75
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s

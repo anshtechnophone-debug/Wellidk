@@ -16,6 +16,9 @@ async def test_quote_settings_defaults_and_persistence():
         assert defaults["image_format"] == "sticker"
         assert defaults["ratings_enabled"] is True
         assert defaults["privacy_enabled"] is False
+        assert defaults["quote_style"] == "glass"
+        assert defaults["quote_backdrop"] == "doodle"
+        assert defaults["emoji_brand"] == "apple"
 
         async with sessions.begin() as session:
             session.add(QuoteGroupSettings(
@@ -28,6 +31,9 @@ async def test_quote_settings_defaults_and_persistence():
                 privacy_enabled=True,
                 partial_mode=True,
                 emoji_style="bold",
+                quote_style="classic",
+                quote_backdrop="aurora",
+                emoji_brand="joypixels",
             ))
 
         saved = await get_quote_settings(sessions, -100123)
@@ -40,6 +46,9 @@ async def test_quote_settings_defaults_and_persistence():
             "privacy_enabled": True,
             "partial_mode": True,
             "emoji_style": "bold",
+            "quote_style": "classic",
+            "quote_backdrop": "aurora",
+            "emoji_brand": "joypixels",
         }
     finally:
         await engine.dispose()
