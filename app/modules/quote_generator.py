@@ -7,12 +7,15 @@ import logging
 import os
 import unicodedata
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps
+from sqlalchemy import select
 from telegram import Update
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from app.modules.quote_features import quote_delete_command, quote_keyboard, save_group_quote, save_quote_sticker
+from app.services.activity_log import ActivityEvent
+from app.database.models import GlobalUser
 from app.services.image_fonts import font_for_text
 
 logger = logging.getLogger(__name__)
@@ -148,130 +151,392 @@ async def _user_avatar(context: ContextTypes.DEFAULT_TYPE, user_id: int):
     return None
 
 
-def _render_sticker(quote: str, author: str, username: str | None, avatar_data, theme_index: int) -> io.BytesIO:
+def _render_sticker(
+    quote: str,
+    author: str,
+    username: str | None,
+    avatar_data,
+    theme_index: int,
+    *,
+    background_color: str | None = None,
+    media_data: bytes | bytearray | None = None,
+    crop: bool = False,
+    scale: float = 1.0,
+    image_format: str = "WEBP",
+) -> io.BytesIO:
     theme_index %= len(ACCENTS)
     accent, bubble_color = ACCENTS[theme_index], BUBBLES[theme_index]
-    quote = _plain_unicode(" ".join((quote or "[Empty message]").split()))
+    if background_color:
+        try:
+            bubble_color = ImageColor.getrgb(background_color)[:3]
+            accent = (255, 255, 255)
+        except (ValueError, TypeError):
+            pass
+
+    scale = max(0.65, min(float(scale or 1.0), 1.5))
+    quote = _plain_unicode(quote or "[Empty message]")
     author = _plain_unicode(author) or "Unknown user"
     avatar = _avatar(avatar_data)
-
     bubble_left, bubble_right = 58, WIDTH - 8
     text_left = bubble_left + 22
     text_width = bubble_right - text_left - 18
-    name_font = font_for_text(author, 22, True)
-    message_font = font_for_text(quote, 31)
-    probe = ImageDraw.Draw(Image.new("RGBA", (WIDTH, 512), (0, 0, 0, 0)))
+    name_font = font_for_text(author, max(16, int(22 * scale)), True)
+    message_font = font_for_text(quote, max(18, int(31 * scale)))
+    probe = ImageDraw.Draw(Image.new("RGBA", (WIDTH, 700), (0, 0, 0, 0)))
     lines = _wrap(probe, quote, message_font, text_width)
-    while len(lines) > 4 and message_font.size > 25:
+    while len(lines) > 5 and message_font.size > 20:
         message_font = font_for_text(quote, message_font.size - 2)
         lines = _wrap(probe, quote, message_font, text_width)
-    if len(lines) > 4:
-        lines = lines[:4]
+    if len(lines) > 5:
+        lines = lines[:5]
         lines[-1] = lines[-1].rstrip(" .") + "…"
 
-    name_bbox = probe.textbbox((0, 0), author[:34], font=name_font)
+    media_image = None
+    media_height = 0
+    if media_data:
+        try:
+            media_image = Image.open(io.BytesIO(media_data)).convert("RGBA")
+            media_height = 174
+        except (OSError, ValueError):
+            media_image = None
+
+    name_bbox = probe.textbbox((0, 0), author[:42], font=name_font)
     name_height = name_bbox[3] - name_bbox[1]
     line_height = message_font.size + 7
-    bubble_height = max(88, 13 + name_height + 5 + len(lines) * line_height + 13)
-    bubble_height = min(250, bubble_height)
-    # Leave a transparent footer so Telegram's media timestamp does not cover the final quote line.
+    media_gap = 10 if media_image else 0
+    bubble_height = max(
+        88,
+        13 + name_height + 5 + len(lines) * line_height + 13
+        + media_height + media_gap,
+    )
+    bubble_height = min(430, bubble_height)
     image = Image.new("RGBA", (WIDTH, bubble_height + 64), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
     top, bottom = 8, 8 + bubble_height
-    draw.rounded_rectangle((bubble_left, top, bubble_right, bottom), radius=29, fill=bubble_color + (255,), outline=(91, 73, 91, 210), width=2)
-    draw.polygon([(bubble_left + 5, bottom - 37), (bubble_left - 14, bottom - 13), (bubble_left + 25, bottom - 17)], fill=bubble_color + (255,))
+    draw.rounded_rectangle(
+        (bubble_left, top, bubble_right, bottom),
+        radius=29,
+        fill=tuple(bubble_color) + (255,),
+        outline=(91, 73, 91, 210),
+        width=2,
+    )
+    draw.polygon(
+        [(bubble_left + 5, bottom - 37), (bubble_left - 14, bottom - 13),
+         (bubble_left + 25, bottom - 17)],
+        fill=tuple(bubble_color) + (255,),
+    )
 
-    name_y = top + 13
-    _draw_rich_text(image, (text_left, name_y), author[:34], name_font, accent + (255,))
-    message_y = name_y + name_height + 5
+    cursor_y = top + 13
+    _draw_rich_text(image, (text_left, cursor_y), author[:42], name_font, tuple(accent) + (255,))
+    cursor_y += name_height + 5
+
+    if media_image:
+        media_width = text_width
+        media_box_height = 174
+        if crop:
+            media_image = ImageOps.fit(media_image, (media_width, media_box_height), method=Image.Resampling.LANCZOS)
+        else:
+            media_image.thumbnail((media_width, media_box_height), Image.Resampling.LANCZOS)
+        media_x = text_left + (media_width - media_image.width) // 2
+        image.alpha_composite(media_image, (media_x, cursor_y))
+        cursor_y += media_box_height + media_gap
+
     for line in lines:
-        _draw_rich_text(image, (text_left, message_y), line, message_font, (248, 247, 250, 255))
-        message_y += line_height
+        _draw_rich_text(image, (text_left, cursor_y), line, message_font, (248, 247, 250, 255))
+        cursor_y += line_height
 
     if avatar:
         image.alpha_composite(avatar, (2, top + (bubble_height - avatar.height) // 2))
 
     output = io.BytesIO()
-    output.name = "xyron_quote.webp"
-    image.save(output, format="WEBP", lossless=True, method=6)
+    extension = "png" if image_format.upper() == "PNG" else "webp"
+    output.name = f"xyron_quote.{extension}"
+    if extension == "png":
+        image.save(output, format="PNG", optimize=True)
+    else:
+        image.save(output, format="WEBP", lossless=True, method=6)
     output.seek(0)
     return output
+
+
+def _message_quote_text(message) -> str:
+    text = (getattr(message, "text", None) or getattr(message, "caption", None) or "").strip()
+    if text:
+        return text
+    if getattr(message, "photo", None):
+        return "[Photo]"
+    if getattr(message, "video", None):
+        return "[Video]"
+    if getattr(message, "animation", None):
+        return "[GIF]"
+    if getattr(message, "sticker", None):
+        return "[Sticker]"
+    if getattr(message, "voice", None):
+        return "[Voice message]"
+    if getattr(message, "video_note", None):
+        return "[Video message]"
+    if getattr(message, "document", None):
+        return f"[File: {message.document.file_name or 'document'}]"
+    return "[Telegram message]"
+
+
+def _forwarded_author(message):
+    origin = getattr(message, "forward_origin", None)
+    return (
+        getattr(origin, "sender_user", None)
+        or getattr(message, "forward_from", None)
+        or getattr(message, "from_user", None)
+    )
+
+
+async def _download_quote_media(context, message):
+    photo = getattr(message, "photo", None)
+    if photo:
+        try:
+            file = await context.bot.get_file(photo[-1].file_id)
+            return await file.download_as_bytearray()
+        except TelegramError:
+            logger.debug("Could not download quote photo", exc_info=True)
+    video = getattr(message, "video", None)
+    thumbnail = getattr(video, "thumbnail", None) if video else None
+    if thumbnail:
+        try:
+            file = await context.bot.get_file(thumbnail.file_id)
+            return await file.download_as_bytearray()
+        except TelegramError:
+            logger.debug("Could not download quote video thumbnail", exc_info=True)
+    return None
+
+
+async def _recent_group_messages(context, chat_id: int, anchor_id: int, count: int):
+    sessions = context.application.bot_data.get("sessions")
+    if sessions is None:
+        return []
+    async with sessions() as session:
+        rows = (await session.scalars(
+            select(ActivityEvent)
+            .where(
+                ActivityEvent.chat_id == chat_id,
+                ActivityEvent.event_type == "message",
+                ActivityEvent.message_id <= anchor_id,
+            )
+            .order_by(ActivityEvent.message_id.desc())
+            .limit(max(1, min(count, 10)))
+        )).all()
+        actor_ids = {row.actor_id for row in rows if row.actor_id}
+        users = {}
+        if actor_ids:
+            users = {
+                user.user_id: user
+                for user in (await session.scalars(
+                    select(GlobalUser).where(GlobalUser.user_id.in_(actor_ids))
+                )).all()
+            }
+
+    result = []
+    for row in reversed(rows):
+        try:
+            details = __import__("json").loads(row.details or "{}")
+        except (TypeError, ValueError):
+            details = {}
+        user = users.get(row.actor_id)
+        name = " ".join(
+            part for part in (
+                getattr(user, "first_name", "") if user else "",
+                getattr(user, "last_name", "") if user else "",
+            ) if part
+        ) or f"User {row.actor_id or 'unknown'}"
+        text = str(details.get("text_or_caption") or "").strip()
+        if not text:
+            text = f"[{details.get('media_type') or 'message'}]"
+        result.append({"name": name, "text": text, "user_id": row.actor_id})
+    return result
+
+
+async def _history_message_text(context, chat_id: int, message_id: int):
+    sessions = context.application.bot_data.get("sessions")
+    if sessions is None:
+        return None
+    async with sessions() as session:
+        row = await session.scalar(select(ActivityEvent).where(
+            ActivityEvent.chat_id == chat_id,
+            ActivityEvent.message_id == message_id,
+            ActivityEvent.event_type == "message",
+        ).order_by(ActivityEvent.id.desc()))
+    if not row:
+        return None
+    try:
+        details = __import__("json").loads(row.details or "{}")
+    except (TypeError, ValueError):
+        return None
+    return str(details.get("text_or_caption") or "").strip() or None
 
 
 async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     command_message = update.effective_message
     if not command_message:
         return
-    if context.args and (context.args[0].casefold() in {"delete", "q", "list"} or context.args[0].isdigit()):
-        if len(context.args) != 1:
-            await command_message.reply_text("Usage: reply to a quote sticker with /d q.")
-            return
-        await quote_delete_command(update, context)
-        return
+
+    args = [str(item).strip() for item in (context.args or []) if str(item).strip()]
+    count = 1
+    background_color = None
+    include_media = False
+    crop_media = False
+    text_only = False
+    include_reply = False
+    image_format = "WEBP"
+    scale = 1.0
+    for token in args:
+        lower = token.casefold()
+        if lower in {"m", "media"}:
+            include_media = True
+        elif lower in {"c", "crop"}:
+            crop_media = True
+            include_media = True
+        elif lower in {"t", "text"}:
+            text_only = True
+        elif lower in {"r", "reply"}:
+            include_reply = True
+        elif lower in {"i", "img", "p", "png"}:
+            image_format = "PNG"
+        elif lower.startswith("s") and len(lower) > 1:
+            try:
+                scale = float(lower[1:])
+            except ValueError:
+                pass
+        elif lower == "random":
+            import random as _random
+            background_color = _random.choice(["#34233f", "#263b5b", "#285044", "#5a303d", "#3d3d3d"])
+        elif lower.startswith("#") or lower in {
+            "red", "blue", "green", "white", "black", "purple", "pink", "orange",
+            "yellow", "cyan", "teal", "navy", "indigo", "gold", "gray", "grey",
+            "violet", "coral", "crimson", "tomato", "lime", "magenta",
+        }:
+            try:
+                ImageColor.getrgb(token)
+                background_color = token
+            except (ValueError, TypeError):
+                await command_message.reply_text(f"Invalid quote color: {token}")
+                return
+        elif re.fullmatch(r"-?\d+", token) and count == 1:
+            count = max(1, min(abs(int(token)), 10))
+
     source = command_message.reply_to_message
-    if not source:
-        await command_message.reply_text("Reply to a message and use /q. Try /q 2 or /q 3 for another style.")
-        return
-    if not source.from_user:
-        await command_message.reply_text("I can only quote messages sent by a Telegram user.")
+    forwarded_directly = source is None and (
+        getattr(command_message, "forward_origin", None)
+        or getattr(command_message, "forward_from", None)
+    )
+    if source is None and forwarded_directly:
+        source = command_message
+    if source is None:
+        await command_message.reply_text("Reply to a message with /q, or forward a message to me in private chat.")
         return
 
-    theme_index = 0
-    if context.args:
-        if len(context.args) != 1 or not context.args[0].isdigit() or not 1 <= int(context.args[0]) <= len(ACCENTS):
-            await command_message.reply_text("Usage: /q [1-3] — reply to the message you want to quote.")
+    user = _forwarded_author(source) if forwarded_directly else source.from_user
+    if not user:
+        await command_message.reply_text("I can only quote messages with a visible Telegram sender.")
+        return
+
+    quote_text = _message_quote_text(source)
+    author_name = user.full_name
+    if count > 1:
+        if command_message.chat.type not in {"group", "supergroup"}:
+            await command_message.reply_text("Multi-message quotes work in groups where XYRON has recent message history.")
             return
-        theme_index = int(context.args[0]) - 1
-
-    user = source.from_user
-    quote_text = source.text or source.caption or ""
-    if not quote_text:
-        if source.sticker:
-            quote_text = "[Sticker]"
-        elif source.photo:
-            quote_text = "[Photo]"
-        elif source.video:
-            quote_text = "[Video]"
-        elif source.animation:
-            quote_text = "[GIF]"
-        elif source.voice:
-            quote_text = "[Voice message]"
-        elif source.video_note:
-            quote_text = "[Video message]"
-        elif source.document:
-            quote_text = f"[File: {source.document.file_name or 'document'}]"
+        messages = await _recent_group_messages(
+            context, command_message.chat_id, source.message_id, count
+        )
+        if messages:
+            quote_text = "\n\n".join(f"{item['name']}: {item['text']}" for item in messages)
+            author_name = f"{len(messages)} messages"
         else:
-            quote_text = "[Telegram message]"
+            await command_message.reply_text("I couldn't find enough recent messages for that range. XYRON keeps this history for 24 hours.")
+            return
+
+    # Include the parent message by default whenever the quoted message is itself a reply.
+    parent = getattr(source, "reply_to_message", None)
+    if parent is None and (include_reply or getattr(source, "reply_to_message", None)):
+        try:
+            sessions = context.application.bot_data.get("sessions")
+            if sessions is not None:
+                async with sessions() as session:
+                    event = await session.scalar(select(ActivityEvent).where(
+                        ActivityEvent.chat_id == command_message.chat_id,
+                        ActivityEvent.message_id == source.message_id,
+                        ActivityEvent.event_type == "message",
+                    ).order_by(ActivityEvent.id.desc()))
+                if event:
+                    import json
+                    details = json.loads(event.details or "{}")
+                    parent_id = details.get("reply_to_message_id")
+                    if parent_id:
+                        parent_text = await _history_message_text(context, command_message.chat_id, int(parent_id))
+                        if parent_text:
+                            quote_text = f"↳ Replying to: {parent_text}\n\n{quote_text}"
+        except (TypeError, ValueError):
+            logger.debug("Could not resolve quote parent from history", exc_info=True)
+    elif parent is not None:
+        parent_text = _message_quote_text(parent)
+        quote_text = f"↳ Replying to: {parent_text}\n\n{quote_text}"
 
     avatar_data = await _user_avatar(context, user.id)
+    media_data = None
+    if include_media and not text_only:
+        media_data = await _download_quote_media(context, source)
+
     reply_markup = None
     quote_id = None
     sessions = context.application.bot_data.get("sessions")
-    if command_message.chat.type in {"group", "supergroup"}:
-        if sessions:
-            quote_id = await save_group_quote(
-                sessions,
-                chat_id=command_message.chat_id,
-                source_message_id=source.message_id,
-                author_id=user.id,
-                author_name=user.full_name,
-                username=user.username,
-                quote_text=quote_text,
-            )
-            reply_markup = quote_keyboard(quote_id)
+    if command_message.chat.type in {"group", "supergroup"} and sessions:
+        quote_id = await save_group_quote(
+            sessions,
+            chat_id=command_message.chat_id,
+            source_message_id=source.message_id,
+            author_id=user.id,
+            author_name=author_name,
+            username=user.username,
+            quote_text=quote_text,
+        )
+        reply_markup = quote_keyboard(quote_id)
 
     try:
-        sticker = _render_sticker(quote_text, user.full_name, user.username, avatar_data, theme_index)
-        sent_sticker = await command_message.reply_sticker(
-            sticker=sticker,
-            reply_markup=reply_markup,
-            read_timeout=30,
-            write_timeout=30,
-            connect_timeout=15,
-            pool_timeout=15,
+        sticker = _render_sticker(
+            quote_text,
+            author_name,
+            user.username,
+            avatar_data,
+            0,
+            background_color=background_color,
+            media_data=media_data,
+            crop=crop_media,
+            scale=scale,
+            image_format=image_format,
         )
+        if image_format == "PNG":
+            sent_message = await command_message.reply_photo(
+                photo=sticker,
+                reply_markup=reply_markup,
+                read_timeout=30,
+                write_timeout=30,
+                connect_timeout=15,
+                pool_timeout=15,
+            )
+        else:
+            sent_message = await command_message.reply_sticker(
+                sticker=sticker,
+                reply_markup=reply_markup,
+                read_timeout=30,
+                write_timeout=30,
+                connect_timeout=15,
+                pool_timeout=15,
+            )
         if quote_id is not None and sessions is not None:
-            await save_quote_sticker(sessions, quote_id=quote_id, chat_id=command_message.chat_id, message_id=sent_sticker.message_id)
+            await save_quote_sticker(
+                sessions,
+                quote_id=quote_id,
+                chat_id=command_message.chat_id,
+                message_id=sent_message.message_id,
+            )
     except (OSError, TelegramError):
         logger.exception("Quote sticker generation failed")
-        await command_message.reply_text("I couldn't generate that quote sticker. Please try again.")
+        await command_message.reply_text("I couldn't generate that quote. Please try again.")
