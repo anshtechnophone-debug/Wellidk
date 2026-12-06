@@ -8,7 +8,8 @@ token through the private environment file so it can resolve Telegram file IDs.
 
 - Debian 12 or Ubuntu
 - Docker Engine with the Docker Compose v2 plugin
-- At least 2 GB RAM; 2 GB is the minimum target, 4 GB gives more build/runtime headroom
+- At least 2 GB RAM; 4 GB is safer for the native-module build
+- Several GB of free disk space for the Node build stage, fonts, FFmpeg and Docker layers
 - `/etc/xyron/xyron.env` must contain the existing private `BOT_TOKEN`
 
 ## Install and start
@@ -22,7 +23,15 @@ docker compose --env-file /etc/xyron/xyron.env -f deploy/quote-api.compose.yaml 
 curl -fsS http://127.0.0.1:3000/health
 ```
 
-Only BOT_TOKEN is passed into the renderer container; other XYRON secrets remain outside it. The image is built from the pinned upstream revision. The service is not exposed
+Only BOT_TOKEN is passed into the renderer container; other XYRON secrets remain outside it. The pinned upstream Dockerfile compiles native canvas/sharp modules and installs
+Noto font packs plus FFmpeg. After a successful build, reclaim intermediate build
+cache if disk space is tight:
+
+```bash
+docker builder prune -af
+```
+
+The image is built from the pinned upstream revision. The service is not exposed
 on a public interface: only `127.0.0.1:3000` is published. The container has a
 768 MiB memory limit and a 384 MiB Node.js heap ceiling to leave room for XYRON
 and the operating system. Do not raise these limits on a 2 GB VPS without
