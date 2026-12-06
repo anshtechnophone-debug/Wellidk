@@ -16,13 +16,13 @@ token through the private environment file so it can resolve Telegram file IDs.
 Run from the XYRON checkout:
 
 ```bash
-docker compose -f deploy/quote-api.compose.yaml build
-docker compose -f deploy/quote-api.compose.yaml up -d
-docker compose -f deploy/quote-api.compose.yaml ps
+docker compose --env-file /etc/xyron/xyron.env -f deploy/quote-api.compose.yaml build
+docker compose --env-file /etc/xyron/xyron.env -f deploy/quote-api.compose.yaml up -d
+docker compose --env-file /etc/xyron/xyron.env -f deploy/quote-api.compose.yaml ps
 curl -fsS http://127.0.0.1:3000/health
 ```
 
-The image is built from the pinned upstream revision. The service is not exposed
+Only BOT_TOKEN is passed into the renderer container; other XYRON secrets remain outside it. The image is built from the pinned upstream revision. The service is not exposed
 on a public interface: only `127.0.0.1:3000` is published. The container has a
 768 MiB memory limit and a 384 MiB Node.js heap ceiling to leave room for XYRON
 and the operating system. Do not raise these limits on a 2 GB VPS without
@@ -31,7 +31,7 @@ measuring memory pressure.
 ## Verify
 
 ```bash
-docker compose -f deploy/quote-api.compose.yaml logs --tail=100 quote-api
+docker compose --env-file /etc/xyron/xyron.env -f deploy/quote-api.compose.yaml logs --tail=100 quote-api
 ```
 
 A healthy response from `/health` is JSON with status `ok`. Keep the service
@@ -45,7 +45,7 @@ The upstream renderer revision is pinned in `deploy/quote-api.compose.yaml`.
 Review upstream changes and update that commit deliberately. To stop it:
 
 ```bash
-docker compose -f deploy/quote-api.compose.yaml down
+docker compose --env-file /etc/xyron/xyron.env -f deploy/quote-api.compose.yaml down
 ```
 
 The bot continues to run, but QuotLy quote generation is unavailable until the
