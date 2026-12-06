@@ -255,13 +255,56 @@ def build_quote_message(
     return result
 
 
-def build_history_message(item: dict[str, Any], *, chat_id: int) -> dict[str, Any]:
-    """Convert one retained group-history row into a QuotLy message."""
+def build_history_message(
+    item: dict[str, Any],
+    *,
+    chat_id: int,
+    include_media: bool = False,
+    crop_media: bool = False,
+) -> dict[str, Any]:
+    """Convert one retained group-history row, including supported media IDs."""
     user_id = int(item.get("user_id") or 0)
-    return {
+    text = str(item.get("render_text", item.get("text") or ""))
+    result: dict[str, Any] = {
         "chatId": user_id or int(chat_id),
         "from": {"id": user_id, "name": str(item.get("name") or "Unknown user"), "photo": {}},
         "avatar": False,
-        "text": str(item.get("text") or ""),
+        "text": text,
         "entities": [],
     }
+    file_id = item.get("media_file_id")
+    media_type = str(item.get("media_type") or "")
+    # QuotLy keeps media-only messages even without the explicit media flag;
+    # the media flag additionally retains media attached to captioned messages.
+    if file_id and (include_media or not text):
+        media: dict[str, Any] = {"file_id": str(file_id)}
+        for key in ("width", "height", "duration"):
+            value = item.get(f"media_{key}")
+            if value is not None:
+                media[key] = value
+        result["media"] = media
+        result["mediaType"] = media_type
+        result["mediaCrop"] = bool(crop_media)
+        if media_type in {"video", "video_note"}:
+            media["is_video"] = True
+        elif media_type == "animation":
+            media["is_animated"] = True
+        elif media_type == "sticker":
+            if item.get("is_video"):
+                media["is_video"] = True
+            if item.get("is_animated"):
+                media["is_animated"] = True
+        if media_type == "document":
+            result["document"] = {
+                "file_name": item.get("media_file_name"),
+                "file_size": item.get("media_file_size"),
+            }
+        elif media_type == "audio":
+            result["audio"] = {
+                "title": item.get("media_title"),
+                "performer": item.get("media_performer"),
+                "duration": item.get("media_duration"),
+            }
+        elif media_type == "voice":
+            result["voice"] = {"duration": int(item.get("media_duration") or 0)}
+    return result
