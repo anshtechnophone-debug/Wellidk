@@ -20,7 +20,7 @@ from app.modules.quote_features import quote_delete_command, quote_keyboard, sav
 from app.modules.quote_api_client import render_quotly
 from app.modules.quote_api_payload import build_history_message, build_quote_message
 from app.services.activity_log import ActivityEvent
-from app.database.models import GlobalUser
+from app.database.models import GlobalUser, KnownUser
 from app.modules.quote_settings import get_quote_settings
 from app.services.image_fonts import font_for_text
 
@@ -317,16 +317,44 @@ def _message_quote_text(message) -> str:
     return "[Telegram message]"
 
 
-def _forwarded_author(message):
+async def _resolve_quote_sender(context, message, chat_id: int, chat_type: str):
+    """Mirror QuotLy: attribute group forwards to their origin only if it is a member."""
     origin = getattr(message, "forward_origin", None)
-    return (
+    raw_type = getattr(origin, "type", "")
+    origin_type = str(getattr(raw_type, "value", raw_type))
+    origin_user = (
         getattr(origin, "sender_user", None)
-        or getattr(origin, "chat", None)
-        or getattr(origin, "sender_chat", None)
         or getattr(message, "forward_from", None)
-        or getattr(message, "forward_from_chat", None)
-        or getattr(message, "from_user", None)
     )
+    origin_chat = (
+        getattr(origin, "chat", None)
+        or getattr(origin, "sender_chat", None)
+        or getattr(message, "forward_from_chat", None)
+    )
+    hidden_name = (
+        getattr(origin, "sender_user_name", None)
+        or getattr(message, "forward_sender_name", None)
+    )
+
+    if origin_type in {"chat", "channel"} or (
+        origin is None and getattr(message, "forward_from_chat", None)
+    ):
+        return origin_chat, False
+    if origin_user is not None:
+        if chat_type == "private":
+            return origin_user, False
+        sessions = context.application.bot_data.get("sessions")
+        if sessions is not None:
+            async with sessions() as session:
+                member = await session.get(KnownUser, (int(chat_id), int(origin_user.id)))
+            if member is not None:
+                return origin_user, False
+        return getattr(message, "from_user", None) or origin_user, True
+    if hidden_name:
+        if chat_type == "private":
+            return SimpleNamespace(id=0, full_name=str(hidden_name), username=None), False
+        return getattr(message, "from_user", None), True
+    return getattr(message, "from_user", None), False
 
 
 async def _resolve_hidden_forward_user(context, message):
@@ -612,11 +640,15 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await command_message.reply_text("Reply to a message with /q, or forward a message to me in private chat.")
         return
 
-    user = _forwarded_author(source)
-    if resolve_hidden_forward:
-        resolved = await _resolve_hidden_forward_user(context, source)
-        if resolved is not None:
-            user = resolved
+    user, include_forward = await _resolve_quote_sender(
+        context, source, command_message.chat_id, command_message.chat.type
+    )
+    resolved_forward_user = (
+        await _resolve_hidden_forward_user(context, source)
+        if resolve_hidden_forward else None
+    )
+    if command_message.chat.type == "private" and resolved_forward_user is not None:
+        user = resolved_forward_user
     if not user:
         await command_message.reply_text("I can only quote messages with a visible Telegram sender.")
         return
@@ -705,6 +737,8 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             crop_media=crop_media,
             reply_message=reply_preview_message,
             album=album,
+            include_forward=include_forward,
+            resolved_forward_user=resolved_forward_user,
         )]
     elif count > 1:
         await _attach_history_avatars(context, render_messages)
