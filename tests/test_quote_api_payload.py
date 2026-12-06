@@ -138,3 +138,21 @@ def test_history_captioned_media_respects_media_flag():
     with_media = build_history_message(item, chat_id=-100123, include_media=True)
     assert "media" not in text_only
     assert with_media["media"]["file_id"] == "history-photo-id"
+
+
+
+def test_sender_colors_emoji_status_and_signature_are_preserved():
+    source = SimpleNamespace(author_signature="Group Moderator")
+    message = build_quote_message(
+        user_id=42,
+        display_name="Sender",
+        chat_id=-100123,
+        text="Hello",
+        source_message=source,
+        sender_colors={"accentColorId": 5, "backgroundEmojiId": "emoji-123"},
+        emoji_status="status-456",
+    )
+    assert message["from"]["accentColorId"] == 5
+    assert message["from"]["backgroundEmojiId"] == "emoji-123"
+    assert message["from"]["emoji_status"] == "status-456"
+    assert message["senderTag"] == "Group Moderator"
