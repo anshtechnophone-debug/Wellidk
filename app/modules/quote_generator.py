@@ -15,6 +15,8 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from app.modules.quote_features import quote_delete_command, quote_keyboard, save_group_quote, save_quote_sticker
+from app.modules.quote_api_client import render_quotly
+from app.modules.quote_api_payload import build_history_message, build_quote_message
 from app.services.activity_log import ActivityEvent
 from app.database.models import GlobalUser
 from app.modules.quote_settings import get_quote_settings
@@ -150,6 +152,17 @@ async def _user_avatar(context: ContextTypes.DEFAULT_TYPE, user_id: int):
             return await file.download_as_bytearray()
     except TelegramError:
         logger.debug("Could not fetch quote avatar for user_id=%s", user_id, exc_info=True)
+    return None
+
+
+async def _user_avatar_file_id(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> str | None:
+    """Return a Telegram file_id so the local QuotLy API fetches the avatar."""
+    try:
+        photos = await context.bot.get_user_profile_photos(user_id, limit=1)
+        if photos.total_count and photos.photos:
+            return photos.photos[0][-1].file_id
+    except TelegramError:
+        logger.debug("Could not resolve quote avatar file_id for user_id=%s", user_id, exc_info=True)
     return None
 
 
@@ -394,10 +407,12 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     crop_media = False
     text_only = False
     include_reply = False
-    image_format = "WEBP"
+    image_format = "webp"
+    output_type = "quote"
     format_explicit = False
     rate_requested = False
-    scale = 1.0
+    hide_sender = False
+    scale = 2.0
     for token in args:
         lower = token.casefold()
         if lower in {"m", "media"}:
@@ -409,14 +424,22 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             text_only = True
         elif lower in {"r", "reply"}:
             include_reply = True
-        elif lower in {"i", "img", "p", "png"}:
-            image_format = "PNG"
+        elif lower in {"i", "img", "image"}:
+            output_type = "image"
             format_explicit = True
+        elif lower in {"p", "png"}:
+            image_format = "png"
+            format_explicit = True
+        elif lower in {"s", "stories"}:
+            output_type = "stories"
+            format_explicit = True
+        elif lower in {"h", "hidden"}:
+            hide_sender = True
         elif lower == "rate":
             rate_requested = True
         elif lower in {"rp", "pr"}:
             include_reply = True
-            image_format = "PNG"
+            image_format = "png"
             format_explicit = True
         elif lower.startswith("s") and len(lower) > 1:
             try:
@@ -444,7 +467,7 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             background_color = _random.choice(["#34233f", "#263b5b", "#285044", "#5a303d", "#3d3d3d"])
     include_media = include_media or bool(group_settings.get("media_default", False))
     if not format_explicit and group_settings.get("image_format") == "png":
-        image_format = "PNG"
+        image_format = "png"
     include_reply = include_reply or bool(group_settings.get("show_reply", True))
     if rate_requested and not bool(group_settings.get("ratings_enabled", True)):
         await command_message.reply_text("Quote ratings are disabled by this group's admins.")
@@ -468,6 +491,7 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     quote_text = _message_quote_text(source)
     author_name = user.full_name
+    render_messages = None
     if count > 1:
         if command_message.chat.type not in {"group", "supergroup"}:
             await command_message.reply_text("Multi-message quotes work in groups where XYRON has recent message history.")
@@ -478,12 +502,17 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         if messages:
             quote_text = "\n\n".join(f"{item['name']}: {item['text']}" for item in messages)
             author_name = f"{len(messages)} messages"
+            render_messages = [build_history_message(item, chat_id=command_message.chat_id) for item in messages]
+            if hide_sender:
+                for item in render_messages:
+                    item["from"]["name"] = False
         else:
             await command_message.reply_text("I couldn't find enough recent messages for that range. XYRON keeps this history for 24 hours.")
             return
 
     # Include the parent message by default whenever the quoted message is itself a reply.
     parent = getattr(source, "reply_to_message", None)
+    reply_preview_message = parent if include_reply else None
     if parent is None and (include_reply or getattr(source, "reply_to_message", None)):
         try:
             sessions = context.application.bot_data.get("sessions")
@@ -505,15 +534,29 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         except (TypeError, ValueError):
             logger.debug("Could not resolve quote parent from history", exc_info=True)
     elif parent is not None and include_reply:
-        parent_text = _message_quote_text(parent)
-        quote_text = f"↳ Replying to: {parent_text}\n\n{quote_text}"
+        # Render the parent as a dedicated Telegram-style reply preview.
+        reply_preview_message = parent
 
     if bool(group_settings.get("partial_mode", False)) and len(quote_text) > 320:
         quote_text = quote_text[:317].rstrip() + "…"
-    avatar_data = await _user_avatar(context, user.id)
-    media_data = None
-    if include_media and not text_only:
-        media_data = await _download_quote_media(context, source)
+    if render_messages is None:
+        avatar_file_id = await _user_avatar_file_id(context, user.id)
+        api_text = quote_text
+        if include_media and not text_only:
+            api_text = (getattr(source, "text", None) or getattr(source, "caption", None) or "").strip()
+        render_messages = [build_quote_message(
+            user_id=user.id,
+            display_name=author_name,
+            chat_id=command_message.chat_id,
+            text=api_text,
+            entities=(getattr(source, "entities", None) or getattr(source, "caption_entities", None)),
+            avatar_file_id=avatar_file_id,
+            source_message=source,
+            include_media=include_media and not text_only,
+            crop_media=crop_media,
+            reply_message=reply_preview_message,
+            hide_sender=hide_sender,
+        )]
 
     reply_markup = None
     quote_id = None
@@ -533,19 +576,23 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             reply_markup = quote_keyboard(quote_id)
 
     try:
-        sticker = _render_sticker(
-            quote_text,
-            author_name,
-            user.username,
-            avatar_data,
-            {"classic": 0, "minimal": 1, "bold": 2}.get(str(group_settings.get("emoji_style", "classic")), 0),
-            background_color=background_color,
-            media_data=media_data,
-            crop=crop_media,
-            scale=scale,
+        emoji_brand = {"classic": "apple", "minimal": "google", "bold": "twitter"}.get(
+            str(group_settings.get("emoji_style", "classic")), "apple"
+        )
+        sticker = await render_quotly(
+            {
+                "backgroundColor": background_color or "#292232",
+                "width": 512,
+                "scale": max(1.0, min(float(scale or 2.0), 6.0)),
+                "emojiBrand": emoji_brand,
+                "style": str(group_settings.get("quote_style", "glass")),
+                "backdrop": str(group_settings.get("quote_backdrop", "doodle")),
+                "messages": render_messages,
+            },
+            output_type=output_type,
             image_format=image_format,
         )
-        if image_format == "PNG":
+        if output_type != "quote" or image_format == "png":
             sent_message = await command_message.reply_photo(
                 photo=sticker,
                 reply_markup=reply_markup,
@@ -570,6 +617,6 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
                 chat_id=command_message.chat_id,
                 message_id=sent_message.message_id,
             )
-    except (OSError, TelegramError):
-        logger.exception("Quote sticker generation failed")
+    except Exception:
+        logger.exception("QuotLy quote generation failed")
         await command_message.reply_text("I couldn't generate that quote. Please try again.")
