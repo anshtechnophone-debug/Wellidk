@@ -518,6 +518,7 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     output_type = "quote"
     format_explicit = False
     rate_requested = False
+    resolve_hidden_forward = False
     scale = 2.0
     for token in args:
         lower = token.casefold()
