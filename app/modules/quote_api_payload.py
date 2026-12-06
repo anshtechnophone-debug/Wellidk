@@ -4,8 +4,14 @@ from __future__ import annotations
 from typing import Any
 
 
+def _entity_value(entity: Any, field: str, default: Any = None) -> Any:
+    if isinstance(entity, dict):
+        return entity.get(field, default)
+    return getattr(entity, field, default)
+
+
 def _entity_type(entity: Any) -> str:
-    value = getattr(entity, "type", "")
+    value = _entity_value(entity, "type", "")
     return str(getattr(value, "value", value))
 
 
@@ -14,21 +20,21 @@ def serialize_entities(entities: Any) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     for entity in entities or ():
         kind = _entity_type(entity)
-        offset = getattr(entity, "offset", None)
-        length = getattr(entity, "length", None)
+        offset = _entity_value(entity, "offset")
+        length = _entity_value(entity, "length")
         if not kind or offset is None or length is None:
             continue
         item: dict[str, Any] = {"type": kind, "offset": int(offset), "length": int(length)}
         for field in ("url", "language", "custom_emoji_id"):
-            value = getattr(entity, field, None)
+            value = _entity_value(entity, field)
             if value:
                 item[field] = value
-        mentioned = getattr(entity, "user", None)
+        mentioned = _entity_value(entity, "user")
         if mentioned is not None:
             item["user"] = {
                 "id": int(mentioned.id),
-                "first_name": str(getattr(mentioned, "first_name", "") or ""),
-                "last_name": str(getattr(mentioned, "last_name", "") or ""),
+                "first_name": str(_entity_value(mentioned, "first_name", "") or ""),
+                "last_name": str(_entity_value(mentioned, "last_name", "") or ""),
             }
         result.append(item)
     return result
@@ -270,7 +276,7 @@ def build_history_message(
         "from": {"id": user_id, "name": str(item.get("name") or "Unknown user"), "photo": {}},
         "avatar": False,
         "text": text,
-        "entities": [],
+        "entities": serialize_entities(item.get("entities")),
     }
     file_id = item.get("media_file_id")
     media_type = str(item.get("media_type") or "")
