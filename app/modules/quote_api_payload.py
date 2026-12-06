@@ -282,6 +282,10 @@ def build_quote_message(
         if signature:
             result["senderTag"] = str(signature)
             result["senderTagRole"] = "member"
+        if getattr(source_message, "has_media_spoiler", False):
+            result["hasMediaSpoiler"] = True
+        if getattr(source_message, "show_caption_above_media", False):
+            result["captionAboveMedia"] = True
     if album and len(album) > 1:
         result.pop("media", None)
         result.pop("mediaType", None)
