@@ -327,7 +327,7 @@ async def _resolve_hidden_forward_user(context, message):
         matches = (await session.scalars(
             select(GlobalUser).where(
                 GlobalUser.first_name == first_name,
-                GlobalUser.last_name == last_name,
+                GlobalUser.last_name == (last_name or ""),
             ).limit(2)
         )).all()
     if len(matches) != 1:
