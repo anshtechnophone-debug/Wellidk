@@ -77,11 +77,14 @@ def _keyboard(settings: QuoteGroupSettings, category: str | None = None) -> Inli
                 InlineKeyboardButton(f"Media: {_state(settings.media_default)}", callback_data="qset:media"),
                 InlineKeyboardButton(f"Reply preview: {_state(settings.show_reply)}", callback_data="qset:reply"),
             ],
-            [InlineKeyboardButton(f"Partial quote: {_state(settings.partial_mode)}", callback_data="qset:partial")],
+            [InlineKeyboardButton(f"Limit long text: {_state(settings.partial_mode)}", callback_data="qset:partial")],
         ])
     elif category == "privacy":
         rows.append([
-            InlineKeyboardButton(f"Quote privacy: {_state(settings.privacy_enabled)}", callback_data="qset:privacy")
+            InlineKeyboardButton(
+                f"Quote archive: {'OFF' if settings.privacy_enabled else 'ON'}",
+                callback_data="qset:privacy",
+            )
         ])
     elif category == "group":
         rows.append([
@@ -97,7 +100,7 @@ def _panel_text(category: str | None = None) -> str:
     descriptions = {
         "appearance": "🎨 <b>Appearance</b>\nChoose the quote style, wallpaper, emoji rendering and output format.",
         "content": "🧩 <b>Content</b>\nChoose which message content and reply context appears in quotes.",
-        "privacy": "🔒 <b>Privacy</b>\nControl quote archiving and privacy behavior.",
+        "privacy": "🔒 <b>Privacy</b>\nChoose whether XYRON stores generated group quotes in its quote archive.",
         "group": "👥 <b>Group</b>\nConfigure group quote interactions.",
     }
     return descriptions.get(category, _panel_text())
