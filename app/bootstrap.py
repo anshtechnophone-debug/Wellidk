@@ -105,6 +105,7 @@ from app.modules.community.message_tools import (
 )
 from app.modules.quote_generator import quote_command
 from app.modules.quote_commands import (quote_random_command, quote_top_command, quote_recall_handler, quote_find_command, quote_save_pack_command, quote_delete_pack_sticker_command, quote_position_pack_sticker_command)
+from app.modules.quote_settings import quote_settings_command, quote_settings_callback
 from app.modules.quote_features import (
     quote_auto_match_handler,
     quote_delete_command,
@@ -495,6 +496,7 @@ def _register_general(application: Application) -> None:
         ("qs", quote_save_pack_command),
         ("qd", quote_delete_pack_sticker_command),
         ("qpos", quote_position_pack_sticker_command),
+        ("qsettings", quote_settings_command),
         ("help", help_command),
         ("about", about_command),
         ("ping", ping_command),
@@ -652,6 +654,7 @@ def _register_general(application: Application) -> None:
         group=0,
     )
     application.add_handler(CallbackQueryHandler(quote_vote_callback, pattern=r"^qv:\d+:(?:up|down)$"), group=0)
+    application.add_handler(CallbackQueryHandler(quote_settings_callback, pattern=r"^qset:(?:color|media|reply|format|ratings|privacy|partial|emoji)$"), group=0)
     application.add_handler(CallbackQueryHandler(wordrank_callback, pattern=r"^wr:(?:p|s|l):"), group=0)
     application.add_handler(CallbackQueryHandler(family_request_callback, pattern=r"^famreq:[ad]:[0-9]+$"), group=0)
     application.add_handler(CallbackQueryHandler(familyrank_callback, pattern=r"^famrank:"), group=0)
