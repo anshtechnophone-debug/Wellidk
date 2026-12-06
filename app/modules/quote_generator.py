@@ -349,12 +349,12 @@ async def _resolve_quote_sender(context, message, chat_id: int, chat_type: str):
                 member = await session.get(KnownUser, (int(chat_id), int(origin_user.id)))
             if member is not None:
                 return origin_user, False
-        return getattr(message, "from_user", None) or origin_user, True
+        return getattr(message, "sender_chat", None) or getattr(message, "from_user", None) or origin_user, True
     if hidden_name:
         if chat_type == "private":
             return SimpleNamespace(id=0, full_name=str(hidden_name), username=None), False
-        return getattr(message, "from_user", None), True
-    return getattr(message, "from_user", None), False
+        return getattr(message, "sender_chat", None) or getattr(message, "from_user", None), True
+    return getattr(message, "sender_chat", None) or getattr(message, "from_user", None), False
 
 
 async def _resolve_hidden_forward_user(context, message):
