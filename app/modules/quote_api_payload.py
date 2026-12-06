@@ -277,13 +277,40 @@ def build_quote_message(
     if reply_message is not None:
         reply_user = getattr(reply_message, "from_user", None)
         sender_chat = getattr(reply_message, "sender_chat", None)
+        reply_origin = getattr(reply_message, "forward_origin", None)
+        raw_reply_origin_type = getattr(reply_origin, "type", "")
+        reply_origin_type = str(getattr(raw_reply_origin_type, "value", raw_reply_origin_type))
+        reply_origin_user = (
+            getattr(reply_origin, "sender_user", None)
+            or getattr(reply_message, "forward_from", None)
+        )
+        reply_origin_chat = (
+            getattr(reply_origin, "chat", None)
+            or getattr(reply_origin, "sender_chat", None)
+            or getattr(reply_message, "forward_from_chat", None)
+        )
+        hidden_reply_name = (
+            getattr(reply_origin, "sender_user_name", None)
+            or getattr(reply_message, "forward_sender_name", None)
+        )
+        if reply_origin_type in {"chat", "channel"} or (
+            reply_origin is None and getattr(reply_message, "forward_from_chat", None)
+        ):
+            reply_author = reply_origin_chat or sender_chat
+        elif reply_origin_user is not None:
+            reply_author = reply_origin_user
+        elif hidden_reply_name:
+            reply_author = None
+        else:
+            reply_author = reply_user or sender_chat
         reply_name = (
-            getattr(reply_user, "full_name", None)
-            or getattr(sender_chat, "title", None)
+            getattr(reply_author, "full_name", None)
+            or getattr(reply_author, "title", None)
+            or hidden_reply_name
             or "Unknown user"
         )
         reply_from: dict[str, Any] = {
-            "id": int(getattr(reply_user, "id", 0) or getattr(sender_chat, "id", 0) or 0),
+            "id": int(getattr(reply_author, "id", 0) or 0),
             "name": reply_name,
             "photo": {},
         }
