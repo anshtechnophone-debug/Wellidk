@@ -378,7 +378,8 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if not command_message:
         return
 
-    raw_command = (command_message.text or command_message.caption or "").split(maxsplit=1)[0].split("@")[0].lstrip("/").casefold()
+    raw_text = command_message.text or command_message.caption or ""
+    raw_command = raw_text.split(maxsplit=1)[0].split("@")[0].lstrip("/").casefold() if raw_text.strip() else ""
     if raw_command == "d":
         await quote_delete_command(update, context)
         return
