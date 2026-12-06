@@ -384,6 +384,10 @@ async def collect_group_activity(
             status="observed",
             details={
                 "text_or_caption": raw[:10000],
+                "entities": [
+                    entity.to_dict()
+                    for entity in (message.entities or message.caption_entities or [])
+                ],
                 "media_type": media_type,
                 "pinned_message_id": message.pinned_message.message_id
                 if message.pinned_message else None,
