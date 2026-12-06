@@ -393,6 +393,12 @@ async def collect_group_activity(
                 "media_width": getattr(media_object, "width", None),
                 "media_height": getattr(media_object, "height", None),
                 "media_duration": getattr(media_object, "duration", None),
+                "media_file_name": getattr(media_object, "file_name", None),
+                "media_file_size": getattr(media_object, "file_size", None),
+                "media_title": getattr(media_object, "title", None),
+                "media_performer": getattr(media_object, "performer", None),
+                "media_is_animated": getattr(media_object, "is_animated", False),
+                "media_is_video": getattr(media_object, "is_video", False),
                 "reply_to_message_id": message.reply_to_message.message_id
                 if message.reply_to_message else None,
                 "date": message.date.isoformat() if message.date else None,
