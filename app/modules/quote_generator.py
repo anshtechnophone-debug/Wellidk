@@ -418,9 +418,23 @@ async def _recent_group_messages(context, chat_id: int, anchor_id: int, count: i
             ) if part
         ) or f"User {row.actor_id or 'unknown'}"
         text = str(details.get("text_or_caption") or "").strip()
-        if not text:
-            text = f"[{details.get('media_type') or 'message'}]"
-        result.append({"name": name, "text": text, "user_id": row.actor_id})
+        media_file_id = details.get("media_file_id")
+        render_text = text if text else ("" if media_file_id else f"[{details.get('media_type') or 'message'}]")
+        result.append({
+            "name": name,
+            "text": text or f"[{details.get('media_type') or 'message'}]",
+            "render_text": render_text,
+            "user_id": row.actor_id,
+            "media_type": details.get("media_type"),
+            "media_file_id": media_file_id,
+            "media_width": details.get("media_width"),
+            "media_height": details.get("media_height"),
+            "media_duration": details.get("media_duration"),
+            "media_file_name": details.get("media_file_name"),
+            "media_file_size": details.get("media_file_size"),
+            "media_title": details.get("media_title"),
+            "media_performer": details.get("media_performer"),
+        })
     return result
 
 
@@ -565,7 +579,15 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         if messages:
             quote_text = "\n\n".join(f"{item['name']}: {item['text']}" for item in messages)
             author_name = f"{len(messages)} messages"
-            render_messages = [build_history_message(item, chat_id=command_message.chat_id) for item in messages]
+            render_messages = [
+                build_history_message(
+                    item,
+                    chat_id=command_message.chat_id,
+                    include_media=include_media and not text_only,
+                    crop_media=crop_media,
+                )
+                for item in messages
+            ]
         else:
             await command_message.reply_text("I couldn't find enough recent messages for that range. XYRON keeps this history for 24 hours.")
             return
