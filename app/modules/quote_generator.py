@@ -16,6 +16,7 @@ from telegram.ext import ContextTypes
 from app.modules.quote_features import quote_delete_command, quote_keyboard, save_group_quote, save_quote_sticker
 from app.services.activity_log import ActivityEvent
 from app.database.models import GlobalUser
+from app.modules.quote_settings import get_quote_settings
 from app.services.image_fonts import font_for_text
 
 logger = logging.getLogger(__name__)
@@ -385,6 +386,8 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     text_only = False
     include_reply = False
     image_format = "WEBP"
+    format_explicit = False
+    rate_requested = False
     scale = 1.0
     for token in args:
         lower = token.casefold()
@@ -399,6 +402,13 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             include_reply = True
         elif lower in {"i", "img", "p", "png"}:
             image_format = "PNG"
+            format_explicit = True
+        elif lower == "rate":
+            rate_requested = True
+        elif lower in {"rp", "pr"}:
+            include_reply = True
+            image_format = "PNG"
+            format_explicit = True
         elif lower.startswith("s") and len(lower) > 1:
             try:
                 scale = float(lower[1:])
@@ -407,19 +417,26 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         elif lower == "random":
             import random as _random
             background_color = _random.choice(["#34233f", "#263b5b", "#285044", "#5a303d", "#3d3d3d"])
-        elif lower.startswith("#") or lower in {
-            "red", "blue", "green", "white", "black", "purple", "pink", "orange",
-            "yellow", "cyan", "teal", "navy", "indigo", "gold", "gray", "grey",
-            "violet", "coral", "crimson", "tomato", "lime", "magenta",
-        }:
+        else:
             try:
                 ImageColor.getrgb(token)
                 background_color = token
             except (ValueError, TypeError):
-                await command_message.reply_text(f"Invalid quote color: {token}")
-                return
+                logger.debug("Ignoring unrecognized quote option: %s", token)
         elif re.fullmatch(r"-?\d+", token) and count == 1:
             count = max(1, min(abs(int(token)), 10))
+
+    sessions = context.application.bot_data.get("sessions")
+    group_settings = await get_quote_settings(sessions, command_message.chat_id) if command_message.chat.type in {"group", "supergroup"} else {}
+    if background_color is None:
+        background_color = group_settings.get("background_color")
+        if background_color == "random":
+            import random as _random
+            background_color = _random.choice(["#34233f", "#263b5b", "#285044", "#5a303d", "#3d3d3d"])
+    include_media = include_media or bool(group_settings.get("media_default", False))
+    if not format_explicit and group_settings.get("image_format") == "png":
+        image_format = "PNG"
+    include_reply = include_reply or bool(group_settings.get("show_reply", True))
 
     source = command_message.reply_to_message
     forwarded_directly = source is None and (
@@ -475,10 +492,12 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
                             quote_text = f"↳ Replying to: {parent_text}\n\n{quote_text}"
         except (TypeError, ValueError):
             logger.debug("Could not resolve quote parent from history", exc_info=True)
-    elif parent is not None:
+    elif parent is not None and include_reply:
         parent_text = _message_quote_text(parent)
         quote_text = f"↳ Replying to: {parent_text}\n\n{quote_text}"
 
+    if bool(group_settings.get("partial_mode", False)) and len(quote_text) > 320:
+        quote_text = quote_text[:317].rstrip() + "…"
     avatar_data = await _user_avatar(context, user.id)
     media_data = None
     if include_media and not text_only:
@@ -486,8 +505,9 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     reply_markup = None
     quote_id = None
-    sessions = context.application.bot_data.get("sessions")
-    if command_message.chat.type in {"group", "supergroup"} and sessions:
+    quote_private = bool(group_settings.get("privacy_enabled", False))
+    ratings_enabled = bool(group_settings.get("ratings_enabled", True)) or rate_requested
+    if command_message.chat.type in {"group", "supergroup"} and sessions and not quote_private:
         quote_id = await save_group_quote(
             sessions,
             chat_id=command_message.chat_id,
@@ -497,7 +517,8 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             username=user.username,
             quote_text=quote_text,
         )
-        reply_markup = quote_keyboard(quote_id)
+        if ratings_enabled:
+            reply_markup = quote_keyboard(quote_id)
 
     try:
         sticker = _render_sticker(
