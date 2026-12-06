@@ -5,6 +5,7 @@ removed recursively before a request is sent; display names remain intact.
 """
 from __future__ import annotations
 
+import asyncio
 import io
 import os
 from typing import Any
@@ -12,6 +13,7 @@ from typing import Any
 import httpx
 
 DEFAULT_QUOTE_API_URL = "http://127.0.0.1:3000"
+_RENDER_SEMAPHORE = asyncio.Semaphore(2)
 
 
 def strip_quote_usernames(value: Any) -> Any:
@@ -59,21 +61,22 @@ async def render_quotly(
 
     timeout = httpx.Timeout(connect=4.0, read=50.0, write=10.0, pool=4.0)
     limits = httpx.Limits(max_connections=4, max_keepalive_connections=2)
-    async with httpx.AsyncClient(timeout=timeout, limits=limits, trust_env=False) as client:
-        response = await client.post(
-            quote_api_endpoint(output_type, image_format),
-            json=request_payload,
-            headers={"Accept": "image/png, image/webp"},
-        )
-        response.raise_for_status()
-        content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
-        expected = "image/png" if request_payload["ext"] == "png" else "image/webp"
-        if content_type != expected:
-            detail = response.text[:300] if content_type.startswith("application/json") else content_type
-            raise RuntimeError(f"QuotLy renderer returned {content_type or 'an unknown content type'}: {detail}")
-        if not response.content:
-            raise RuntimeError("QuotLy renderer returned an empty image")
-        output = io.BytesIO(response.content)
-        output.name = f"xyron_quote.{request_payload['ext']}"
-        output.seek(0)
-        return output
+    async with _RENDER_SEMAPHORE:
+        async with httpx.AsyncClient(timeout=timeout, limits=limits, trust_env=False) as client:
+            response = await client.post(
+                quote_api_endpoint(output_type, image_format),
+                json=request_payload,
+                headers={"Accept": "image/png, image/webp"},
+            )
+            response.raise_for_status()
+            content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
+            expected = "image/png" if request_payload["ext"] == "png" else "image/webp"
+            if content_type != expected:
+                detail = response.text[:300] if content_type.startswith("application/json") else content_type
+                raise RuntimeError(f"QuotLy renderer returned {content_type or 'an unknown content type'}: {detail}")
+            if not response.content:
+                raise RuntimeError("QuotLy renderer returned an empty image")
+            output = io.BytesIO(response.content)
+            output.name = f"xyron_quote.{request_payload['ext']}"
+            output.seek(0)
+            return output
