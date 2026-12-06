@@ -110,3 +110,18 @@ async def test_group_scoring_is_isolated_and_keeps_reply_point_rules(
     assert state["giveaway"]["members"]["22"]["score"] == 1.5
     assert state["giveaway"]["members"]["22"]["groups"] == [-1001]
     assert "giveaway" not in await repository.get(-1002)
+
+@pytest.mark.asyncio
+async def test_channel_membership_lookup_is_cached_and_can_be_refreshed(giveaway_context):
+    context, _ = giveaway_context
+    context.bot.get_chat_member = AsyncMock(
+        return_value=SimpleNamespace(status="member", is_member=True)
+    )
+
+    assert await giveaway._channel_member(context, 22) is True
+    assert await giveaway._channel_member(context, 22) is True
+    assert context.bot.get_chat_member.await_count == 1
+
+    # The join-confirmation button must bypass a stale negative cache.
+    assert await giveaway._channel_member(context, 22, force_refresh=True) is True
+    assert context.bot.get_chat_member.await_count == 2
