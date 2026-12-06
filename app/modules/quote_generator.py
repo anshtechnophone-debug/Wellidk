@@ -417,14 +417,14 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         elif lower == "random":
             import random as _random
             background_color = _random.choice(["#34233f", "#263b5b", "#285044", "#5a303d", "#3d3d3d"])
+        elif re.fullmatch(r"-?\d+", token) and count == 1:
+            count = max(1, min(abs(int(token)), 10))
         else:
             try:
                 ImageColor.getrgb(token)
                 background_color = token
             except (ValueError, TypeError):
                 logger.debug("Ignoring unrecognized quote option: %s", token)
-        elif re.fullmatch(r"-?\d+", token) and count == 1:
-            count = max(1, min(abs(int(token)), 10))
 
     sessions = context.application.bot_data.get("sessions")
     group_settings = await get_quote_settings(sessions, command_message.chat_id) if command_message.chat.type in {"group", "supergroup"} else {}
