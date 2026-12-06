@@ -22,7 +22,7 @@ COMMANDS = (
     CommandInfo("start", "Start XYRON", "/start", "General"),
     CommandInfo("broadcast", "Copy a replied message to known private users", "/broadcast <seconds> (reply)", "Owner Tools", owner_only=True),
     CommandInfo("broadcast_stop", "Stop an active owner broadcast", "/broadcast_stop", "Owner Tools", owner_only=True),
-    CommandInfo("q", "Create a customizable quote sticker or image", "/q [count] [color] [m|c|t|r|i|p] (reply)", "Quotes"),
+    CommandInfo("q", "Create a QuotLy-style quote sticker, image or story", "/q [count] [color] [m|c|t|r|i|p|s|h] [s2] (reply)", "Quotes"),
     CommandInfo("d", "Delete a saved quote sticker and stop future automatic matches", "/d q (reply to quote sticker)", "Quotes"),
     CommandInfo("dq", "Permanently delete a saved quote and its copies in this group", "/dq (reply to quote sticker)", "Quotes"),
     CommandInfo("qrand", "Show a random saved quote from this group", "/qrand", "Quotes"),
