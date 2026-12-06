@@ -434,6 +434,8 @@ async def _recent_group_messages(context, chat_id: int, anchor_id: int, count: i
             "media_file_size": details.get("media_file_size"),
             "media_title": details.get("media_title"),
             "media_performer": details.get("media_performer"),
+            "is_animated": details.get("media_is_animated", False),
+            "is_video": details.get("media_is_video", False),
         })
     return result
 
