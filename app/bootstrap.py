@@ -104,7 +104,7 @@ from app.modules.community.message_tools import (
     userinfo_command,
 )
 from app.modules.quote_generator import quote_command
-from app.modules.quote_commands import quote_random_command, quote_top_command, quote_recall_handler
+from app.modules.quote_commands import (quote_random_command, quote_top_command, quote_recall_handler, quote_find_command, quote_save_pack_command, quote_delete_pack_sticker_command, quote_position_pack_sticker_command)
 from app.modules.quote_features import (
     quote_auto_match_handler,
     quote_delete_command,
@@ -491,6 +491,10 @@ def _register_general(application: Application) -> None:
         ("dq", quote_delete_command),
         ("qrand", quote_random_command),
         ("qtop", quote_top_command),
+        ("qfind", quote_find_command),
+        ("qs", quote_save_pack_command),
+        ("qd", quote_delete_pack_sticker_command),
+        ("qpos", quote_position_pack_sticker_command),
         ("help", help_command),
         ("about", about_command),
         ("ping", ping_command),
@@ -580,6 +584,12 @@ def _register_general(application: Application) -> None:
             CommandHandler(command, callback, filters=filters.ChatType.PRIVATE)
             if command in {"help", "gw", "prize"} else CommandHandler(command, callback)
         )
+
+    # Forwarded private messages are quoted immediately, without requiring /q.
+    application.add_handler(
+        MessageHandler(filters.ChatType.PRIVATE & filters.FORWARDED, quote_command),
+        group=0,
+    )
 
     for command in (
         "ban",
