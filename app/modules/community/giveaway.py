@@ -284,7 +284,7 @@ async def _channel_member(context, user_id, *, force_refresh=False):
         # Successful membership results are safe to reuse briefly. A negative
         # result has a shorter TTL so newly joined users are recognized quickly.
         # Transient API failures are cached for only 2 seconds to avoid request storms.
-        ttl = 60.0 if is_member else (10.0 if request_succeeded else 2.0)
+        ttl = 300.0 if is_member else (15.0 if request_succeeded else 3.0)
         cache[key] = (time.monotonic() + ttl, is_member)
 
         if len(cache) > 5000:
