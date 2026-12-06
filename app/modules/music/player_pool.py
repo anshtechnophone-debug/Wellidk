@@ -33,9 +33,12 @@ class MultiCallPool:
         """Reserve all free accounts; wait only when another search temporarily owns them."""
         while True:
             async with self._allocation_lock:
+                # Slot 0 is permanently reserved for the priority music group.
                 clients = [
                     client for index, client in enumerate(self.clients)
-                    if index not in self.slot_to_chat and client not in self._searching_clients
+                    if index > 0
+                    and index not in self.slot_to_chat
+                    and client not in self._searching_clients
                 ]
                 if clients:
                     self._searching_clients.update(clients)
@@ -161,7 +164,8 @@ class MultiCallPool:
                 return self.instances[slot]
             if preferred_client in self.clients:
                 preferred = self.clients.index(preferred_client)
-                if preferred not in self.slot_to_chat:
+                if (preferred not in self.slot_to_chat
+                        and (chat_id == -1003801913218 or preferred > 0)):
                     self.chat_to_slot[chat_id] = preferred
                     self.slot_to_chat[preferred] = chat_id
                     self._searching_clients.discard(preferred_client)
@@ -169,7 +173,9 @@ class MultiCallPool:
                     return self.instances[preferred]
             for index, instance in enumerate(self.instances):
                 client = self.clients[index]
-                if index not in self.slot_to_chat and client not in self._searching_clients:
+                if (index not in self.slot_to_chat
+                        and (chat_id == -1003801913218 or index > 0)
+                        and client not in self._searching_clients):
                     self.chat_to_slot[chat_id] = index
                     self.slot_to_chat[index] = chat_id
                     return instance
