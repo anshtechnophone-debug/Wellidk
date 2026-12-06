@@ -468,7 +468,6 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     output_type = "quote"
     format_explicit = False
     rate_requested = False
-    hide_sender = False
     scale = 2.0
     for token in args:
         lower = token.casefold()
@@ -491,7 +490,9 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             output_type = "stories"
             format_explicit = True
         elif lower in {"h", "hidden"}:
-            hide_sender = True
+            # QuotLy uses this for hidden-forward sender lookup, not anonymity.
+            # Keep the sender's display name visible.
+            pass
         elif lower == "rate":
             rate_requested = True
         elif lower in {"rp", "pr"}:
@@ -565,9 +566,6 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             quote_text = "\n\n".join(f"{item['name']}: {item['text']}" for item in messages)
             author_name = f"{len(messages)} messages"
             render_messages = [build_history_message(item, chat_id=command_message.chat_id) for item in messages]
-            if hide_sender:
-                for item in render_messages:
-                    item["from"]["name"] = False
         else:
             await command_message.reply_text("I couldn't find enough recent messages for that range. XYRON keeps this history for 24 hours.")
             return
@@ -625,9 +623,8 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             crop_media=crop_media,
             reply_message=reply_preview_message,
             album=album,
-            hide_sender=hide_sender,
         )]
-    elif count > 1 and not hide_sender:
+    elif count > 1:
         await _attach_history_avatars(context, render_messages)
 
     reply_markup = None
