@@ -23,8 +23,6 @@ def serialize_entities(entities: Any) -> list[dict[str, Any]]:
             value = getattr(entity, field, None)
             if value:
                 item[field] = value
-        # text_mention requires a Telegram user object; deliberately omit its
-        # username and keep only stable ID/display-name fields.
         mentioned = getattr(entity, "user", None)
         if mentioned is not None:
             item["user"] = {
@@ -64,12 +62,10 @@ def media_fields(message: Any, *, enabled: bool, crop: bool = False) -> dict[str
         item = getattr(message, attr, None)
         if item:
             media = {"file_id": item.file_id, **_file_dimensions(item)}
-            if kind in {"video", "video_note"}:
+            if kind in {"video", "video_note"} or getattr(item, "is_video", False):
                 media["is_video"] = True
             if kind == "animation" or getattr(item, "is_animated", False):
                 media["is_animated"] = True
-            if getattr(item, "is_video", False):
-                media["is_video"] = True
             result["media"] = media
             result["mediaType"] = kind
             result["mediaCrop"] = bool(crop)
@@ -113,6 +109,74 @@ def media_fields(message: Any, *, enabled: bool, crop: bool = False) -> dict[str
     return result
 
 
+def _forward_fields(message: Any) -> dict[str, Any]:
+    origin = getattr(message, "forward_origin", None)
+    name = ""
+    origin_id = None
+    kind = "hidden"
+
+    if origin is not None:
+        origin_type = str(getattr(origin, "type", ""))
+        sender = getattr(origin, "sender_user", None)
+        chat = getattr(origin, "chat", None) or getattr(origin, "sender_chat", None)
+        if sender is not None:
+            name = getattr(sender, "full_name", None) or " ".join(
+                part for part in (
+                    getattr(sender, "first_name", ""),
+                    getattr(sender, "last_name", ""),
+                ) if part
+            )
+            origin_id = getattr(sender, "id", None)
+            kind = "user"
+        elif chat is not None:
+            name = getattr(chat, "title", "") or ""
+            origin_id = getattr(chat, "id", None)
+            kind = "chat"
+        else:
+            name = getattr(origin, "sender_user_name", "") or ""
+            kind = "hidden"
+    else:
+        sender = getattr(message, "forward_from", None)
+        chat = getattr(message, "forward_from_chat", None)
+        name = (
+            getattr(sender, "full_name", None)
+            or getattr(chat, "title", None)
+            or getattr(message, "forward_sender_name", None)
+            or ""
+        )
+        origin_id = getattr(sender, "id", None) or getattr(chat, "id", None)
+        kind = "user" if sender is not None else "chat" if chat is not None else "hidden"
+
+    if not name and not origin:
+        return {}
+    source = {"kind": kind}
+    if origin_id is not None:
+        source["id"] = int(origin_id)
+    label = f"Forwarded from {name}" if name else "Forwarded message"
+    return {"forward": {"label": label, "name": name or None, "from": source}}
+
+
+def _reply_media(reply: Any) -> dict[str, Any] | None:
+    for attr, kind in (("photo", "photo"), ("sticker", "sticker"),
+                       ("animation", "animation"), ("video", "video"),
+                       ("video_note", "video_note"), ("voice", "voice"),
+                       ("audio", "audio"), ("document", "document")):
+        value = getattr(reply, attr, None)
+        if value:
+            item = value[-1] if kind == "photo" else value
+            file_id = getattr(item, "file_id", None)
+            duration = getattr(item, "duration", None)
+            media: dict[str, Any] = {"kind": kind}
+            if file_id:
+                media["fileId"] = file_id
+            elif getattr(item, "thumbnail", None):
+                media["fileId"] = item.thumbnail.file_id
+            if duration is not None:
+                media["duration"] = duration
+            return media
+    return None
+
+
 def build_quote_message(
     *,
     user_id: int,
@@ -125,6 +189,7 @@ def build_quote_message(
     include_media: bool = False,
     crop_media: bool = False,
     reply_message: Any = None,
+    album: list[dict[str, Any]] | None = None,
     hide_sender: bool = False,
 ) -> dict[str, Any]:
     """Build one message; usernames are never part of this schema."""
@@ -132,10 +197,7 @@ def build_quote_message(
         "id": int(user_id),
         "name": False if hide_sender else (display_name or "Unknown user"),
     }
-    if avatar_file_id and not hide_sender:
-        sender["photo"] = {"big_file_id": avatar_file_id}
-    else:
-        sender["photo"] = {}
+    sender["photo"] = {"big_file_id": avatar_file_id} if avatar_file_id and not hide_sender else {}
 
     result: dict[str, Any] = {
         "chatId": int(chat_id),
@@ -146,16 +208,22 @@ def build_quote_message(
     }
     if source_message is not None:
         result.update(media_fields(source_message, enabled=include_media, crop=crop_media))
+        result.update(_forward_fields(source_message))
+    if album and len(album) > 1:
+        result.pop("media", None)
+        result.pop("mediaType", None)
+        result["album"] = album[:10]
 
     if reply_message is not None:
         reply_user = getattr(reply_message, "from_user", None)
+        sender_chat = getattr(reply_message, "sender_chat", None)
         reply_name = (
             getattr(reply_user, "full_name", None)
-            or getattr(reply_message, "sender_chat", None) and getattr(reply_message.sender_chat, "title", None)
+            or getattr(sender_chat, "title", None)
             or "Unknown user"
         )
         reply_from: dict[str, Any] = {
-            "id": int(getattr(reply_user, "id", 0) or 0),
+            "id": int(getattr(reply_user, "id", 0) or getattr(sender_chat, "id", 0) or 0),
             "name": reply_name,
             "photo": {},
         }
@@ -174,6 +242,9 @@ def build_quote_message(
             "chatId": int(chat_id),
             "from": reply_from,
         }
+        media = _reply_media(reply_message)
+        if media:
+            result["replyMessage"]["media"] = media
     return result
 
 
