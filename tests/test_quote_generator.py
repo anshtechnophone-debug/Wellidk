@@ -45,10 +45,11 @@ async def test_multi_message_quote_reads_recent_group_activity_in_order():
             application=SimpleNamespace(bot_data={"sessions": sessions})
         )
         rows = await _recent_group_messages(context, -100123, 41, 2)
-        assert rows == [
-            {"name": "Alpha One", "text": "first message", "user_id": 101},
-            {"name": "Beta Two", "text": "second message", "user_id": 102},
-        ]
+        assert [row["name"] for row in rows] == ["Alpha One", "Beta Two"]
+        assert [row["text"] for row in rows] == ["first message", "second message"]
+        assert [row["render_text"] for row in rows] == ["first message", "second message"]
+        assert [row["user_id"] for row in rows] == [101, 102]
+        assert all(row["entities"] == [] for row in rows)
     finally:
         await engine.dispose()
 
