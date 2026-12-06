@@ -6,8 +6,8 @@ import random
 import re
 
 from sqlalchemy import case, func, select
-from telegram import Update
-from telegram.error import TelegramError
+from telegram import InputSticker, Update
+from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
 from app.modules.quote_features import SavedGroupQuote, SavedGroupQuoteVote, quote_keyboard, save_quote_sticker
@@ -108,3 +108,125 @@ async def quote_recall_handler(update: Update, context: ContextTypes.DEFAULT_TYP
 
 def _escape(value: str) -> str:
     return (value or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+async def quote_find_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message, chat = update.effective_message, update.effective_chat
+    if not message or not chat:
+        return
+    if chat.type not in {"group", "supergroup"}:
+        await message.reply_text("Use /qfind inside a group.")
+        return
+    query = " ".join(context.args or []).strip()
+    if not query:
+        await message.reply_text("Usage: /qfind <words>")
+        return
+    sessions = context.application.bot_data.get("sessions")
+    if sessions is None:
+        await message.reply_text("Quote storage is temporarily unavailable.")
+        return
+    terms = [term for term in query.split() if term][:6]
+    statement = select(SavedGroupQuote).where(SavedGroupQuote.chat_id == chat.id)
+    for term in terms:
+        statement = statement.where(SavedGroupQuote.quote_text.ilike(f"%{term}%"))
+    statement = statement.order_by(SavedGroupQuote.created_at.desc()).limit(10)
+    async with sessions() as session:
+        rows = (await session.scalars(statement)).all()
+    if not rows:
+        await message.reply_text("No saved quotes matched that search.")
+        return
+    lines = ["🔎 <b>Matching saved quotes</b>", ""]
+    for row in rows:
+        excerpt = " ".join((row.quote_text or "").split())
+        if len(excerpt) > 100:
+            excerpt = excerpt[:97].rstrip() + "…"
+        lines.append(f"<b>#{row.id}</b> — {_escape(row.author_name)}")
+        lines.append(f"“{_escape(excerpt)}”")
+        lines.append(f"<code>/q_{row.id}</code>")
+    await message.reply_text("\n".join(lines), parse_mode="HTML", disable_web_page_preview=True)
+
+
+async def quote_save_pack_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message, user = update.effective_message, update.effective_user
+    target = message.reply_to_message if message else None
+    if not message or not user:
+        return
+    if not target or not target.sticker:
+        await message.reply_text("Reply to a sticker with /qs [emoji].")
+        return
+    emoji = (context.args[0] if context.args else target.sticker.emoji or "✨").strip()
+    if len(emoji) > 16:
+        await message.reply_text("Use one short emoji for the sticker.")
+        return
+    try:
+        bot_user = await context.bot.get_me()
+        if not bot_user.username:
+            raise TelegramError("Bot username is unavailable.")
+        pack_name = f"xyron_{user.id}_by_{bot_user.username}".lower()
+        sticker = InputSticker(
+            sticker=target.sticker.file_id,
+            emoji_list=[emoji],
+            format="static",
+        )
+        try:
+            await context.bot.add_sticker_to_set(
+                user_id=user.id, name=pack_name, sticker=sticker
+            )
+        except BadRequest as exc:
+            if "not found" not in str(exc).casefold():
+                raise
+            await context.bot.create_new_sticker_set(
+                user_id=user.id,
+                name=pack_name,
+                title=f"XYRON Quotes — {user.full_name}"[:64],
+                stickers=[sticker],
+                sticker_type="regular",
+            )
+        await message.reply_text(
+            f"Saved to your sticker pack: https://t.me/addstickers/{pack_name}"
+        )
+    except TelegramError:
+        logger.exception("Could not save quote sticker pack for user_id=%s", user.id)
+        await message.reply_text("I couldn't update your sticker pack. Make sure the replied sticker is supported.")
+
+
+async def quote_delete_pack_sticker_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.effective_message
+    target = message.reply_to_message if message else None
+    if not message:
+        return
+    if not target or not target.sticker:
+        await message.reply_text("Reply to a sticker with /qd to remove it from your XYRON pack.")
+        return
+    try:
+        await context.bot.delete_sticker_from_set(target.sticker.file_id)
+        await message.reply_text("Removed that sticker from its sticker pack.")
+    except TelegramError:
+        logger.exception("Could not remove sticker from pack")
+        await message.reply_text("I couldn't remove it. The sticker must belong to a pack you own.")
+
+
+async def quote_position_pack_sticker_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.effective_message
+    target = message.reply_to_message if message else None
+    if not message:
+        return
+    if not target or not target.sticker:
+        await message.reply_text("Reply to a sticker with /qpos <position>.")
+        return
+    try:
+        position = int(context.args[0]) if context.args else 0
+        if position < 1:
+            raise ValueError
+    except ValueError:
+        await message.reply_text("Usage: reply to a sticker with /qpos <position> (starting at 1).")
+        return
+    try:
+        await context.bot.set_sticker_position_in_set(
+            sticker=target.sticker.file_id,
+            position=position - 1,
+        )
+        await message.reply_text(f"Sticker moved to position {position}.")
+    except TelegramError:
+        logger.exception("Could not move sticker in pack")
+        await message.reply_text("I couldn't move it. The sticker must belong to a pack you own.")
