@@ -365,6 +365,11 @@ async def collect_group_activity(
         media_type = "service"
     else:
         media_type = "text"
+    media_object = (
+        message.photo[-1] if message.photo
+        else message.video or message.animation or message.document or message.audio
+        or message.voice or message.video_note or message.sticker
+    )
     try:
         await ActivityLogRepository(sessions).record(
             chat_id=chat.id,
@@ -383,6 +388,11 @@ async def collect_group_activity(
                 "pinned_message_id": message.pinned_message.message_id
                 if message.pinned_message else None,
                 "has_attachment": attachment is not None,
+                "media_group_id": getattr(message, "media_group_id", None),
+                "media_file_id": getattr(media_object, "file_id", None),
+                "media_width": getattr(media_object, "width", None),
+                "media_height": getattr(media_object, "height", None),
+                "media_duration": getattr(media_object, "duration", None),
                 "reply_to_message_id": message.reply_to_message.message_id
                 if message.reply_to_message else None,
                 "date": message.date.isoformat() if message.date else None,
