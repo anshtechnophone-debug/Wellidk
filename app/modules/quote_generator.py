@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import logging
 import os
+import re
 import unicodedata
 
 from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps
@@ -378,7 +379,15 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if not command_message:
         return
 
+    raw_command = (command_message.text or command_message.caption or "").split(maxsplit=1)[0].split("@")[0].lstrip("/").casefold()
+    if raw_command == "d":
+        await quote_delete_command(update, context)
+        return
+
     args = [str(item).strip() for item in (context.args or []) if str(item).strip()]
+    if raw_command == "q" and args and args[0].casefold() in {"delete", "list"}:
+        await quote_delete_command(update, context)
+        return
     count = 1
     background_color = None
     include_media = False
