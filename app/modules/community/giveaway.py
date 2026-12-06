@@ -280,24 +280,24 @@ async def _channel_member(context, user_id, *, force_refresh=False):
 
     try:
         is_member, request_succeeded = await asyncio.shield(task)
+
+        # Successful membership results are safe to reuse briefly. A negative
+        # result has a shorter TTL so newly joined users are recognized quickly.
+        # Transient API failures are cached for only 2 seconds to avoid request storms.
+        ttl = 60.0 if is_member else (10.0 if request_succeeded else 2.0)
+        cache[key] = (time.monotonic() + ttl, is_member)
+
+        if len(cache) > 5000:
+            expired = [item for item, value in cache.items() if value[0] <= time.monotonic()]
+            for item in expired[:1000]:
+                cache.pop(item, None)
+            while len(cache) > 5000:
+                cache.pop(next(iter(cache)))
+
+        return is_member
     finally:
         if task.done() and inflight.get(key) is task:
             inflight.pop(key, None)
-
-    # Successful membership results are safe to reuse briefly. A negative
-    # result has a shorter TTL so newly joined users are recognized quickly.
-    # Transient API failures are cached for only 2 seconds to avoid request storms.
-    ttl = 60.0 if is_member else (10.0 if request_succeeded else 2.0)
-    cache[key] = (time.monotonic() + ttl, is_member)
-
-    if len(cache) > 5000:
-        expired = [item for item, value in cache.items() if value[0] <= time.monotonic()]
-        for item in expired[:1000]:
-            cache.pop(item, None)
-        while len(cache) > 5000:
-            cache.pop(next(iter(cache)))
-
-    return is_member
 
 
 async def _eligible_group(context, chat):
