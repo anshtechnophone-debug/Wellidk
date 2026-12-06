@@ -171,7 +171,6 @@ def _render_sticker(
     if background_color:
         try:
             bubble_color = ImageColor.getrgb(background_color)[:3]
-            accent = (255, 255, 255)
         except (ValueError, TypeError):
             pass
 
