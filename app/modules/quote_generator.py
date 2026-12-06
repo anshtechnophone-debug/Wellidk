@@ -725,6 +725,18 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         media_group_id = getattr(source, "media_group_id", None)
         if media_for_api and media_group_id:
             album = await _recent_album_items(context, command_message.chat_id, media_group_id)
+        sender_colors = {
+            key: value
+            for key, value in {
+                "accentColorId": getattr(user, "accent_color_id", None),
+                "backgroundEmojiId": getattr(user, "background_custom_emoji_id", None),
+            }.items()
+            if value is not None
+        }
+        emoji_status = getattr(user, "emoji_status_custom_emoji_id", None)
+        if not emoji_status:
+            status = getattr(user, "emoji_status", None)
+            emoji_status = getattr(status, "custom_emoji_id", None)
         render_messages = [build_quote_message(
             user_id=user.id,
             display_name=author_name,
@@ -739,6 +751,8 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             album=album,
             include_forward=include_forward,
             resolved_forward_user=resolved_forward_user,
+            sender_colors=sender_colors,
+            emoji_status=emoji_status,
         )]
     elif count > 1:
         await _attach_history_avatars(context, render_messages)
