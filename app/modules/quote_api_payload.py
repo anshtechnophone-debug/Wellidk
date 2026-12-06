@@ -116,7 +116,12 @@ def _forward_fields(message: Any) -> dict[str, Any]:
     kind = "hidden"
 
     if origin is not None:
-        origin_type = str(getattr(origin, "type", ""))
+        raw_type = getattr(origin, "type", "")
+        origin_type = str(getattr(raw_type, "value", raw_type))
+        # Telegram channel/chat forwards are attributed to that chat directly,
+        # not decorated with a separate "Forwarded from" line.
+        if origin_type in {"chat", "channel"}:
+            return {}
         sender = getattr(origin, "sender_user", None)
         chat = getattr(origin, "chat", None) or getattr(origin, "sender_chat", None)
         if sender is not None:
@@ -138,6 +143,8 @@ def _forward_fields(message: Any) -> dict[str, Any]:
     else:
         sender = getattr(message, "forward_from", None)
         chat = getattr(message, "forward_from_chat", None)
+        if chat is not None:
+            return {}
         name = (
             getattr(sender, "full_name", None)
             or getattr(chat, "title", None)
