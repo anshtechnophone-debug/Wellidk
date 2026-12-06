@@ -437,6 +437,9 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if not format_explicit and group_settings.get("image_format") == "png":
         image_format = "PNG"
     include_reply = include_reply or bool(group_settings.get("show_reply", True))
+    if rate_requested and not bool(group_settings.get("ratings_enabled", True)):
+        await command_message.reply_text("Quote ratings are disabled by this group's admins.")
+        return
 
     source = command_message.reply_to_message
     forwarded_directly = source is None and (
