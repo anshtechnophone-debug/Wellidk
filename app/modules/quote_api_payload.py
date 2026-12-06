@@ -114,7 +114,7 @@ def media_fields(message: Any, *, enabled: bool, crop: bool = False) -> dict[str
     return result
 
 
-def _forward_fields(message: Any) -> dict[str, Any]:
+def _forward_fields(message: Any, resolved_user: Any = None) -> dict[str, Any]:
     origin = getattr(message, "forward_origin", None)
     name = ""
     origin_id = None
@@ -145,6 +145,10 @@ def _forward_fields(message: Any) -> dict[str, Any]:
         else:
             name = getattr(origin, "sender_user_name", "") or ""
             kind = "hidden"
+            if resolved_user is not None:
+                name = getattr(resolved_user, "full_name", None) or name
+                origin_id = getattr(resolved_user, "id", None)
+                kind = "user"
     else:
         sender = getattr(message, "forward_from", None)
         chat = getattr(message, "forward_from_chat", None)
@@ -158,6 +162,10 @@ def _forward_fields(message: Any) -> dict[str, Any]:
         )
         origin_id = getattr(sender, "id", None) or getattr(chat, "id", None)
         kind = "user" if sender is not None else "chat" if chat is not None else "hidden"
+        if sender is None and chat is None and resolved_user is not None:
+            name = getattr(resolved_user, "full_name", None) or name
+            origin_id = getattr(resolved_user, "id", None)
+            kind = "user"
 
     if not name and not origin:
         return {}
@@ -240,6 +248,8 @@ def build_quote_message(
     reply_message: Any = None,
     album: list[dict[str, Any]] | None = None,
     hide_sender: bool = False,
+    include_forward: bool = True,
+    resolved_forward_user: Any = None,
 ) -> dict[str, Any]:
     """Build one message; usernames are never part of this schema."""
     sender: dict[str, Any] = {
@@ -257,7 +267,8 @@ def build_quote_message(
     }
     if source_message is not None:
         result.update(media_fields(source_message, enabled=include_media, crop=crop_media))
-        result.update(_forward_fields(source_message))
+        if include_forward:
+            result.update(_forward_fields(source_message, resolved_forward_user))
     if album and len(album) > 1:
         result.pop("media", None)
         result.pop("mediaType", None)
