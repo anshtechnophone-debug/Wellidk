@@ -424,6 +424,7 @@ async def _recent_group_messages(context, chat_id: int, anchor_id: int, count: i
             "name": name,
             "text": text or f"[{details.get('media_type') or 'message'}]",
             "render_text": render_text,
+            "entities": details.get("entities") or [],
             "user_id": row.actor_id,
             "media_type": details.get("media_type"),
             "media_file_id": media_file_id,
