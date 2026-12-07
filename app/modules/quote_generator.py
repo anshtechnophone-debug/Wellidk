@@ -295,7 +295,7 @@ def _render_sticker(
         ring_size = avatar.width + 6
         ring = Image.new("RGBA", (ring_size, ring_size), (0, 0, 0, 0))
         ImageDraw.Draw(ring).ellipse((0, 0, ring_size - 1, ring_size - 1), fill=(238, 224, 245, 255))
-        avatar_x = 5
+        avatar_x = 2
         avatar_y = top + (bubble_height - ring_size) // 2
         image.alpha_composite(ring, (avatar_x, avatar_y))
         image.alpha_composite(avatar, (avatar_x + 3, avatar_y + 3))
