@@ -336,7 +336,16 @@ def _render_multi_sticker(
     draw = ImageDraw.Draw(image)
 
     left, right = 68, WIDTH - 8
-    top, bottom = 8, 504
+    top = 8
+    row_top = top + 54
+    row_gap = 6
+    compact = count >= 7
+    name_size = 13 if compact else 15
+    body_size = 16 if compact else 19
+    row_height = max(36, min(82, (430 - row_gap * max(0, count - 1)) // max(1, count)))
+    bottom = min(504, row_top + count * row_height + row_gap * max(0, count - 1) + 14)
+    image = Image.new("RGBA", (WIDTH, bottom + 8), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
     draw.rounded_rectangle(
         (left, top, right, bottom), radius=27,
         fill=tuple(bubble_color) + (255,),
@@ -355,13 +364,6 @@ def _render_multi_sticker(
     )
     _draw_rich_text(image, (left + 28, top + 18), f"{count} messages", title_font, (255, 235, 211, 255))
 
-    row_top = top + 54
-    available_height = bottom - row_top - 14
-    row_gap = 6
-    row_height = max(32, (available_height - row_gap * max(0, count - 1)) // max(1, count))
-    compact = count >= 7
-    name_size = 13 if compact else 15
-    body_size = 16 if compact else 19
     name_font = font_for_text("XYRON", name_size, True)
     body_font = font_for_text("Message preview", body_size)
     body_line_height = body_font.size + 2
@@ -398,7 +400,7 @@ def _render_multi_sticker(
 
     if avatar:
         # Keep the sender avatar outside the bubble with a clean gap and ring.
-        avatar_x, avatar_y = 7, 222
+        avatar_x, avatar_y = 7, max(12, (image.height - 60) // 2)
         ring = Image.new("RGBA", (60, 60), (0, 0, 0, 0))
         ImageDraw.Draw(ring).ellipse((0, 0, 59, 59), fill=(238, 224, 245, 255))
         image.alpha_composite(ring, (avatar_x, avatar_y))
