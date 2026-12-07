@@ -168,6 +168,7 @@ def _render_sticker(
     scale: float = 1.0,
     image_format: str = "WEBP",
     reply_preview: tuple[str, str] | None = None,
+    author_badge: str | None = None,
 ) -> io.BytesIO:
     theme_index %= len(ACCENTS)
     accent, bubble_color = ACCENTS[theme_index], BUBBLES[theme_index]
@@ -250,6 +251,19 @@ def _render_sticker(
 
     cursor_y = top + 13
     _draw_rich_text(image, (text_left, cursor_y), author[:42], name_font, tuple(accent) + (255,))
+    if author_badge:
+        badge_text = _plain_unicode(author_badge)[:12]
+        badge_font = font_for_text(badge_text, max(11, int(13 * scale)), True)
+        name_width = probe.textbbox((0, 0), author[:42], font=name_font)[2]
+        badge_width = probe.textbbox((0, 0), badge_text, font=badge_font)[2] + 18
+        badge_left = min(text_left + name_width + 10, bubble_right - badge_width - 15)
+        badge_top = cursor_y + max(0, (name_height - badge_font.size - 8) // 2)
+        draw.rounded_rectangle(
+            (badge_left, badge_top, badge_left + badge_width, badge_top + badge_font.size + 8),
+            radius=10, fill=tuple(accent) + (52,), outline=tuple(accent) + (220,), width=1,
+        )
+        _draw_rich_text(image, (badge_left + 9, badge_top + 3), badge_text,
+                        badge_font, tuple(accent) + (255,))
     cursor_y += name_height + 7
 
     if preview_layout:
@@ -535,6 +549,20 @@ async def _history_message(context, chat_id: int, message_id: int):
     return name, text
 
 
+async def _user_role_badge(context: ContextTypes.DEFAULT_TYPE, chat_id: int, user_id: int) -> str | None:
+    """Return a short visible group role label without exposing usernames."""
+    try:
+        member = await context.bot.get_chat_member(chat_id, user_id)
+        status = str(getattr(member, "status", "")).casefold()
+        if status in {"creator", "owner"}:
+            return "owner"
+        if status in {"administrator", "admin"}:
+            return "admin"
+    except TelegramError:
+        logger.debug("Could not resolve quote author role for user_id=%s", user_id, exc_info=True)
+    return None
+
+
 async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     command_message = update.effective_message
     if not command_message:
@@ -677,6 +705,9 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if bool(group_settings.get("partial_mode", False)) and len(quote_text) > 320:
         quote_text = quote_text[:317].rstrip() + "…"
     avatar_data = await _user_avatar(context, user.id)
+    author_badge = None
+    if count == 1 and command_message.chat.type in {"group", "supergroup"}:
+        author_badge = await _user_role_badge(context, command_message.chat_id, user.id)
     media_data = None
     if include_media and not text_only:
         media_data = await _download_quote_media(context, source)
@@ -723,6 +754,7 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
                 scale=scale,
                 image_format=image_format,
                 reply_preview=reply_preview,
+                author_badge=author_badge,
             )
         if image_format == "PNG":
             sent_message = await command_message.reply_photo(
