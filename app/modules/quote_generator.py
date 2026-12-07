@@ -332,8 +332,6 @@ def _render_multi_sticker(
     items = messages[:10]
     count = len(items)
     avatar = _avatar(avatar_data, size=54)
-    image = Image.new("RGBA", (WIDTH, 512), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
 
     left, right = 68, WIDTH - 8
     top = 8
