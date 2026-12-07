@@ -420,6 +420,8 @@ async def giveaway_text_handler(update: Update, context: ContextTypes.DEFAULT_TY
                 "Commands: /gw start, /gw end, /gw suspicious, /gw reset, /prize"
             )
             return
+        if not state:
+            return
         if not state.get("active"):
             await message.reply_text("🎁 No giveaway is live in this group. The owner can start one with /gw start.")
         elif str(user.id) in state.get("members", {}):
@@ -436,7 +438,6 @@ async def giveaway_text_handler(update: Update, context: ContextTypes.DEFAULT_TY
     if command == "/prize":
         state = await _state(context, chat.id)
         if not state:
-            await message.reply_text("No giveaway has been started in this group yet.")
             return
         await _send_board(message, context, chat, state)
         return
