@@ -6,7 +6,7 @@ import pytest
 
 from app.database.models import GlobalUser
 from app.database.session import create_database, initialize_schema
-from app.modules.quote_generator import _recent_group_messages, _render_sticker
+from app.modules.quote_generator import _recent_group_messages, _render_multi_sticker, _render_sticker
 from app.services.activity_log import ActivityEvent
 
 
@@ -72,3 +72,30 @@ def test_quote_renderer_draws_reply_as_a_nested_preview_card():
     nested_image = Image.open(nested)
     assert nested_image.height > plain_image.height
     assert nested_image.width == plain_image.width
+
+
+def test_multi_message_quote_uses_separate_rows_and_fits_sticker_canvas():
+    from PIL import Image
+
+    messages = [
+        {"name": "ANSH", "text": "Hey", "user_id": 1},
+        {"name": "ANSH", "text": ".", "user_id": 1},
+        {"name": "Another user", "text": "A second readable message", "user_id": 2},
+    ]
+    sticker = _render_multi_sticker(messages, None, 0, image_format="PNG")
+    rendered = Image.open(sticker)
+    assert rendered.width == 512
+    assert 250 < rendered.height < 512
+
+
+def test_multi_message_quote_supports_ten_messages_without_overflow():
+    from PIL import Image
+
+    messages = [
+        {"name": f"User {index}", "text": f"Message number {index}", "user_id": index}
+        for index in range(10)
+    ]
+    sticker = _render_multi_sticker(messages, None, 1, image_format="PNG")
+    rendered = Image.open(sticker)
+    assert rendered.width == 512
+    assert rendered.height <= 512

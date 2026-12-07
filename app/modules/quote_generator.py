@@ -168,6 +168,7 @@ def _render_sticker(
     scale: float = 1.0,
     image_format: str = "WEBP",
     reply_preview: tuple[str, str] | None = None,
+    author_badge: str | None = None,
 ) -> io.BytesIO:
     theme_index %= len(ACCENTS)
     accent, bubble_color = ACCENTS[theme_index], BUBBLES[theme_index]
@@ -250,6 +251,19 @@ def _render_sticker(
 
     cursor_y = top + 13
     _draw_rich_text(image, (text_left, cursor_y), author[:42], name_font, tuple(accent) + (255,))
+    if author_badge:
+        badge_text = _plain_unicode(author_badge)[:12]
+        badge_font = font_for_text(badge_text, max(11, int(13 * scale)), True)
+        name_width = probe.textbbox((0, 0), author[:42], font=name_font)[2]
+        badge_width = probe.textbbox((0, 0), badge_text, font=badge_font)[2] + 18
+        badge_left = min(text_left + name_width + 10, bubble_right - badge_width - 15)
+        badge_top = cursor_y + max(0, (name_height - badge_font.size - 8) // 2)
+        draw.rounded_rectangle(
+            (badge_left, badge_top, badge_left + badge_width, badge_top + badge_font.size + 8),
+            radius=10, fill=tuple(accent) + (52,), outline=tuple(accent) + (220,), width=1,
+        )
+        _draw_rich_text(image, (badge_left + 9, badge_top + 3), badge_text,
+                        badge_font, tuple(accent) + (255,))
     cursor_y += name_height + 7
 
     if preview_layout:
@@ -258,17 +272,20 @@ def _render_sticker(
         preview_bottom = preview_top + preview_height
         draw.rounded_rectangle(
             (text_left, preview_top, bubble_right - 17, preview_bottom),
-            radius=13, fill=(18, 20, 31, 150),
+            radius=13,
+            fill=tuple(min(255, int(channel * 0.78 + 255 * 0.10)) for channel in bubble_color) + (255,),
+            outline=tuple(min(255, int(channel * 0.82 + 255 * 0.10)) for channel in accent) + (220,),
+            width=1,
         )
         draw.rounded_rectangle(
             (text_left, preview_top + 8, text_left + 4, preview_bottom - 8),
-            radius=2, fill=tuple(accent) + (255,),
+            radius=3, fill=tuple(min(255, int(channel * 0.72 + 255 * 0.28)) for channel in accent) + (255,),
         )
-        _draw_rich_text(image, (text_left + 13, preview_top + 7), preview_author,
+        _draw_rich_text(image, (text_left + 16, preview_top + 9), preview_author,
                         preview_author_font, tuple(accent) + (255,))
-        preview_text_y = preview_top + 7 + preview_author_font.size + 3
+        preview_text_y = preview_top + 9 + preview_author_font.size + 5
         for preview_line in preview_lines:
-            _draw_rich_text(image, (text_left + 13, preview_text_y), preview_line,
+            _draw_rich_text(image, (text_left + 16, preview_text_y), preview_line,
                             preview_text_font, (224, 222, 231, 255))
             preview_text_y += preview_line_height
         cursor_y = preview_bottom + 9
@@ -289,7 +306,13 @@ def _render_sticker(
         cursor_y += line_height
 
     if avatar:
-        image.alpha_composite(avatar, (2, top + (bubble_height - avatar.height) // 2))
+        ring_size = avatar.width + 6
+        ring = Image.new("RGBA", (ring_size, ring_size), (0, 0, 0, 0))
+        ImageDraw.Draw(ring).ellipse((0, 0, ring_size - 1, ring_size - 1), fill=(238, 224, 245, 255))
+        avatar_x = 2
+        avatar_y = top + (bubble_height - ring_size) // 2
+        image.alpha_composite(ring, (avatar_x, avatar_y))
+        image.alpha_composite(avatar, (avatar_x + 3, avatar_y + 3))
 
     output = io.BytesIO()
     extension = "png" if image_format.upper() == "PNG" else "webp"
@@ -301,6 +324,109 @@ def _render_sticker(
     output.seek(0)
     return output
 
+
+
+def _render_multi_sticker(
+    messages: list[dict[str, object]],
+    avatar_data,
+    theme_index: int,
+    *,
+    background_color: str | None = None,
+    image_format: str = "WEBP",
+) -> io.BytesIO:
+    """Render a recent-message quote as separate readable message rows."""
+    theme_index %= len(ACCENTS)
+    accent, bubble_color = ACCENTS[theme_index], BUBBLES[theme_index]
+    if background_color:
+        try:
+            bubble_color = ImageColor.getrgb(background_color)[:3]
+        except (ValueError, TypeError):
+            pass
+
+    items = messages[:10]
+    count = len(items)
+    avatar = _avatar(avatar_data, size=54)
+
+    left, right = 68, WIDTH - 8
+    top = 8
+    row_top = top + 54
+    row_gap = 6
+    compact = count >= 7
+    name_size = 13 if compact else 15
+    body_size = 16 if compact else 19
+    row_height = max(36, min(82, (430 - row_gap * max(0, count - 1)) // max(1, count)))
+    bottom = min(504, row_top + count * row_height + row_gap * max(0, count - 1) + 14)
+    image = Image.new("RGBA", (WIDTH, bottom + 8), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle(
+        (left, top, right, bottom), radius=27,
+        fill=tuple(bubble_color) + (255,),
+        outline=(116, 94, 124, 230), width=2,
+    )
+    draw.polygon(
+        [(left + 5, bottom - 36), (left - 12, bottom - 13),
+         (left + 25, bottom - 18)],
+        fill=tuple(bubble_color) + (255,),
+    )
+
+    title_font = font_for_text(f"{count} messages", 19, True)
+    draw.rounded_rectangle(
+        (left + 18, top + 13, left + 18 + 122, top + 42),
+        radius=12, fill=tuple(min(255, int(channel * 0.65 + 255 * 0.12)) for channel in accent) + (255,),
+    )
+    _draw_rich_text(image, (left + 28, top + 18), f"{count} messages", title_font, (255, 235, 211, 255))
+
+    name_font = font_for_text("XYRON", name_size, True)
+    body_font = font_for_text("Message preview", body_size)
+    body_line_height = body_font.size + 2
+
+    for index, item in enumerate(items):
+        y = row_top + index * (row_height + row_gap)
+        row_bottom = min(bottom - 8, y + row_height)
+        row_fill = tuple(min(255, int(channel * 0.72 + 255 * 0.10)) for channel in bubble_color)
+        draw.rounded_rectangle(
+            (left + 16, y, right - 16, row_bottom),
+            radius=12, fill=row_fill + (255,),
+        )
+        draw.rounded_rectangle(
+            (left + 16, y + 7, left + 20, max(y + 9, row_bottom - 7)),
+            radius=2, fill=tuple(accent) + (255,),
+        )
+        name = _plain_unicode(str(item.get("name") or "Unknown user"))[:34]
+        text_value = _plain_unicode(str(item.get("text") or "[Message]"))
+        _draw_rich_text(image, (left + 29, y + 4), name, name_font, tuple(accent) + (255,))
+
+        body_y = y + 5 + name_font.size
+        text_width = right - (left + 29) - 18
+        lines = _wrap(draw, text_value, body_font, text_width)
+        max_lines = 1 if compact else 2
+        lines = lines[:max_lines]
+        if len(_wrap(draw, text_value, body_font, text_width)) > max_lines and lines:
+            last = lines[-1]
+            while last and draw.textbbox((0, 0), last + "…", font=body_font)[2] > text_width:
+                last = last[:-1]
+            lines[-1] = last.rstrip() + "…"
+        for line in lines:
+            _draw_rich_text(image, (left + 29, body_y), line, body_font, (250, 248, 252, 255))
+            body_y += body_line_height
+
+    if avatar:
+        # Keep the sender avatar outside the bubble with a clean gap and ring.
+        avatar_x, avatar_y = 7, max(12, (image.height - 60) // 2)
+        ring = Image.new("RGBA", (60, 60), (0, 0, 0, 0))
+        ImageDraw.Draw(ring).ellipse((0, 0, 59, 59), fill=(238, 224, 245, 255))
+        image.alpha_composite(ring, (avatar_x, avatar_y))
+        image.alpha_composite(avatar, (avatar_x + 3, avatar_y + 3))
+
+    output = io.BytesIO()
+    extension = "png" if image_format.upper() == "PNG" else "webp"
+    output.name = f"xyron_quote.{extension}"
+    if extension == "png":
+        image.save(output, format="PNG", optimize=True)
+    else:
+        image.save(output, format="WEBP", lossless=True, method=6)
+    output.seek(0)
+    return output
 
 def _message_quote_text(message) -> str:
     text = (getattr(message, "text", None) or getattr(message, "caption", None) or "").strip()
@@ -421,6 +547,20 @@ async def _history_message(context, chat_id: int, message_id: int):
         getattr(sender, "last_name", "") if sender else "",
     ) if part) or "Previous message"
     return name, text
+
+
+async def _user_role_badge(context: ContextTypes.DEFAULT_TYPE, chat_id: int, user_id: int) -> str | None:
+    """Return a short visible group role label without exposing usernames."""
+    try:
+        member = await context.bot.get_chat_member(chat_id, user_id)
+        status = str(getattr(member, "status", "")).casefold()
+        if status in {"creator", "owner"}:
+            return "owner"
+        if status in {"administrator", "admin"}:
+            return "admin"
+    except TelegramError:
+        logger.debug("Could not resolve quote author role for user_id=%s", user_id, exc_info=True)
+    return None
 
 
 async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -565,6 +705,9 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if bool(group_settings.get("partial_mode", False)) and len(quote_text) > 320:
         quote_text = quote_text[:317].rstrip() + "…"
     avatar_data = await _user_avatar(context, user.id)
+    author_badge = None
+    if count == 1 and command_message.chat.type in {"group", "supergroup"}:
+        author_badge = await _user_role_badge(context, command_message.chat_id, user.id)
     media_data = None
     if include_media and not text_only:
         media_data = await _download_quote_media(context, source)
@@ -587,19 +730,32 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             reply_markup = quote_keyboard(quote_id)
 
     try:
-        sticker = _render_sticker(
-            quote_text,
-            author_name,
-            user.username,
-            avatar_data,
-            {"classic": 0, "minimal": 1, "bold": 2}.get(str(group_settings.get("emoji_style", "classic")), 0),
-            background_color=background_color,
-            media_data=media_data,
-            crop=crop_media,
-            scale=scale,
-            image_format=image_format,
-            reply_preview=reply_preview,
-        )
+        theme_index = {"classic": 0, "minimal": 1, "bold": 2}.get(str(group_settings.get("emoji_style", "classic")), 0)
+        if count > 1:
+            # Multi-message mode gets a dedicated stacked layout; do not flatten
+            # every sender and message into one string or attach one reply preview.
+            sticker = _render_multi_sticker(
+                messages,
+                avatar_data,
+                theme_index,
+                background_color=background_color,
+                image_format=image_format,
+            )
+        else:
+            sticker = _render_sticker(
+                quote_text,
+                author_name,
+                user.username,
+                avatar_data,
+                theme_index,
+                background_color=background_color,
+                media_data=media_data,
+                crop=crop_media,
+                scale=scale,
+                image_format=image_format,
+                reply_preview=reply_preview,
+                author_badge=author_badge,
+            )
         if image_format == "PNG":
             sent_message = await command_message.reply_photo(
                 photo=sticker,
