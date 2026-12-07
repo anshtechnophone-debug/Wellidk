@@ -59,3 +59,16 @@ def test_quote_renderer_can_produce_png_and_webp():
     assert png.read(8) == b"\x89PNG\r\n\x1a\n"
     assert webp.read(4) == b"RIFF"
     assert webp.read(4) != b""
+
+
+def test_quote_renderer_draws_reply_as_a_nested_preview_card():
+    plain = _render_sticker("This is the reply", "Reply Author", None, None, 0, image_format="PNG")
+    nested = _render_sticker(
+        "This is the reply", "Reply Author", None, None, 0,
+        image_format="PNG", reply_preview=("Original Author", "The original message"),
+    )
+    from PIL import Image
+    plain_image = Image.open(plain)
+    nested_image = Image.open(nested)
+    assert nested_image.height > plain_image.height
+    assert nested_image.width == plain_image.width

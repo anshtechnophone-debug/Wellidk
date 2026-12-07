@@ -31,6 +31,8 @@ EMOJI_FONT_PATHS = (
 
 
 def _plain_unicode(value: str) -> str:
+    # Telegram custom emoji object markers have no standalone glyph in Pillow.
+    value = str(value or "").replace("\ufffc", "").replace("\ufffd", "")
     return unicodedata.normalize("NFKC", value).strip()
 
 
@@ -165,6 +167,7 @@ def _render_sticker(
     crop: bool = False,
     scale: float = 1.0,
     image_format: str = "WEBP",
+    reply_preview: tuple[str, str] | None = None,
 ) -> io.BytesIO:
     theme_index %= len(ACCENTS)
     accent, bubble_color = ACCENTS[theme_index], BUBBLES[theme_index]
@@ -205,10 +208,28 @@ def _render_sticker(
     name_height = name_bbox[3] - name_bbox[1]
     line_height = message_font.size + 7
     media_gap = 10 if media_image else 0
+
+    # Reply context is a compact nested card, not a plain-text prefix.
+    preview_layout = None
+    preview_height = 0
+    if reply_preview:
+        preview_author, preview_text = reply_preview
+        preview_author = _plain_unicode(preview_author)[:36] or "Previous message"
+        preview_text = _plain_unicode(preview_text) or "[Message]"
+        preview_author_font = font_for_text(preview_author, max(13, int(16 * scale)), True)
+        preview_text_font = font_for_text(preview_text, max(14, int(19 * scale)))
+        all_preview_lines = _wrap(probe, preview_text, preview_text_font, text_width - 22)
+        preview_lines = all_preview_lines[:2]
+        if len(all_preview_lines) > 2:
+            preview_lines[-1] = preview_lines[-1].rstrip(" .") + "…"
+        preview_line_height = preview_text_font.size + 4
+        preview_height = 12 + preview_author_font.size + 3 + len(preview_lines) * preview_line_height + 10
+        preview_layout = (preview_author, preview_lines, preview_author_font, preview_text_font, preview_line_height)
+
     bubble_height = max(
         88,
-        13 + name_height + 5 + len(lines) * line_height + 13
-        + media_height + media_gap,
+        13 + name_height + (preview_height + 9 if preview_layout else 0) + 5
+        + len(lines) * line_height + 13 + media_height + media_gap,
     )
     bubble_height = min(430, bubble_height)
     image = Image.new("RGBA", (WIDTH, bubble_height + 64), (0, 0, 0, 0))
@@ -229,7 +250,28 @@ def _render_sticker(
 
     cursor_y = top + 13
     _draw_rich_text(image, (text_left, cursor_y), author[:42], name_font, tuple(accent) + (255,))
-    cursor_y += name_height + 5
+    cursor_y += name_height + 7
+
+    if preview_layout:
+        preview_author, preview_lines, preview_author_font, preview_text_font, preview_line_height = preview_layout
+        preview_top = cursor_y
+        preview_bottom = preview_top + preview_height
+        draw.rounded_rectangle(
+            (text_left, preview_top, bubble_right - 17, preview_bottom),
+            radius=13, fill=(18, 20, 31, 150),
+        )
+        draw.rounded_rectangle(
+            (text_left, preview_top + 8, text_left + 4, preview_bottom - 8),
+            radius=2, fill=tuple(accent) + (255,),
+        )
+        _draw_rich_text(image, (text_left + 13, preview_top + 7), preview_author,
+                        preview_author_font, tuple(accent) + (255,))
+        preview_text_y = preview_top + 7 + preview_author_font.size + 3
+        for preview_line in preview_lines:
+            _draw_rich_text(image, (text_left + 13, preview_text_y), preview_line,
+                            preview_text_font, (224, 222, 231, 255))
+            preview_text_y += preview_line_height
+        cursor_y = preview_bottom + 9
 
     if media_image:
         media_width = text_width
@@ -354,7 +396,7 @@ async def _recent_group_messages(context, chat_id: int, anchor_id: int, count: i
     return result
 
 
-async def _history_message_text(context, chat_id: int, message_id: int):
+async def _history_message(context, chat_id: int, message_id: int):
     sessions = context.application.bot_data.get("sessions")
     if sessions is None:
         return None
@@ -364,13 +406,21 @@ async def _history_message_text(context, chat_id: int, message_id: int):
             ActivityEvent.message_id == message_id,
             ActivityEvent.event_type == "message",
         ).order_by(ActivityEvent.id.desc()))
-    if not row:
-        return None
-    try:
-        details = __import__("json").loads(row.details or "{}")
-    except (TypeError, ValueError):
-        return None
-    return str(details.get("text_or_caption") or "").strip() or None
+        if not row:
+            return None
+        try:
+            details = __import__("json").loads(row.details or "{}")
+        except (TypeError, ValueError):
+            details = {}
+        sender = await session.get(GlobalUser, row.actor_id) if row.actor_id else None
+    text = str(details.get("text_or_caption") or "").strip()
+    if not text:
+        text = f"[{details.get('media_type') or 'message'}]"
+    name = " ".join(part for part in (
+        getattr(sender, "first_name", "") if sender else "",
+        getattr(sender, "last_name", "") if sender else "",
+    ) if part) or "Previous message"
+    return name, text
 
 
 async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -482,9 +532,10 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             await command_message.reply_text("I couldn't find enough recent messages for that range. XYRON keeps this history for 24 hours.")
             return
 
-    # Include the parent message by default whenever the quoted message is itself a reply.
+    # Resolve the replied-to message into a separate nested preview card.
+    reply_preview = None
     parent = getattr(source, "reply_to_message", None)
-    if parent is None and (include_reply or getattr(source, "reply_to_message", None)):
+    if parent is None and include_reply:
         try:
             sessions = context.application.bot_data.get("sessions")
             if sessions is not None:
@@ -499,14 +550,17 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
                     details = json.loads(event.details or "{}")
                     parent_id = details.get("reply_to_message_id")
                     if parent_id:
-                        parent_text = await _history_message_text(context, command_message.chat_id, int(parent_id))
-                        if parent_text:
-                            quote_text = f"↳ Replying to: {parent_text}\n\n{quote_text}"
+                        reply_preview = await _history_message(
+                            context, command_message.chat_id, int(parent_id)
+                        )
         except (TypeError, ValueError):
             logger.debug("Could not resolve quote parent from history", exc_info=True)
     elif parent is not None and include_reply:
-        parent_text = _message_quote_text(parent)
-        quote_text = f"↳ Replying to: {parent_text}\n\n{quote_text}"
+        parent_user = getattr(parent, "from_user", None)
+        reply_preview = (
+            getattr(parent_user, "full_name", "Previous message"),
+            _message_quote_text(parent),
+        )
 
     if bool(group_settings.get("partial_mode", False)) and len(quote_text) > 320:
         quote_text = quote_text[:317].rstrip() + "…"
@@ -544,6 +598,7 @@ async def quote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             crop=crop_media,
             scale=scale,
             image_format=image_format,
+            reply_preview=reply_preview,
         )
         if image_format == "PNG":
             sent_message = await command_message.reply_photo(
