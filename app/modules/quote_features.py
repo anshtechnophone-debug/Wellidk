@@ -376,6 +376,9 @@ def _tokens(text: str) -> set[str]:
 
 
 async def quote_auto_match_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    # Quote generation was disabled globally. Keep this legacy callback inert
+    # in case an older registration or dynamically loaded module still references it.
+    return
     message, chat, user = update.effective_message, update.effective_chat, update.effective_user
     if not message or not chat or not user or chat.type not in {"group", "supergroup"}:
         return
