@@ -101,7 +101,6 @@ async def test_link_lock_deletes_only_non_admin_unapproved_messages(group_data):
     bot = SimpleNamespace(
         id=99,
         get_chat_administrators=AsyncMock(return_value=[
-            SimpleNamespace(user=SimpleNamespace(id=22), status=ChatMember.MEMBER),
             SimpleNamespace(user=SimpleNamespace(id=10), status=ChatMember.OWNER),
             SimpleNamespace(user=SimpleNamespace(id=99), status=ChatMember.ADMINISTRATOR, can_delete_messages=True),
         ]),
@@ -178,7 +177,6 @@ async def test_commands_lock_can_delete_command_updates(group_data):
     bot = SimpleNamespace(
         id=99,
         get_chat_administrators=AsyncMock(return_value=[
-            SimpleNamespace(user=SimpleNamespace(id=22), status=ChatMember.MEMBER),
             SimpleNamespace(user=SimpleNamespace(id=10), status=ChatMember.OWNER),
             SimpleNamespace(user=SimpleNamespace(id=99), status=ChatMember.ADMINISTRATOR, can_delete_messages=True),
         ]),
@@ -228,8 +226,7 @@ async def test_repeated_message_detection_requires_opt_in_and_threshold(group_da
         bot=SimpleNamespace(
             id=99,
             get_chat_administrators=AsyncMock(return_value=[
-                SimpleNamespace(user=SimpleNamespace(id=22), status=ChatMember.MEMBER),
-                SimpleNamespace(user=SimpleNamespace(id=10), status=ChatMember.OWNER),
+                    SimpleNamespace(user=SimpleNamespace(id=10), status=ChatMember.OWNER),
                 SimpleNamespace(user=SimpleNamespace(id=99), status=ChatMember.ADMINISTRATOR, can_delete_messages=True),
             ]),
         ),
