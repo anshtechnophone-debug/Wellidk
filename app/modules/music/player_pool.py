@@ -195,9 +195,15 @@ class MultiCallPool:
             if entity is None:
                 continue
             try:
-                # Dialog.id is commonly the positive raw channel ID, while
-                # Bot API chat IDs use the signed -100... representation.
+                # Prefer Telethon's canonical signed peer ID.
                 if get_peer_id(entity) == target_chat_id:
+                    return entity
+            except (TypeError, ValueError):
+                # Lightweight test doubles and some custom dialog wrappers
+                # may not expose a Telethon entity; fall back to Dialog.id.
+                pass
+            try:
+                if int(getattr(dialog, "id", 0)) == target_chat_id:
                     return entity
             except (TypeError, ValueError):
                 continue
