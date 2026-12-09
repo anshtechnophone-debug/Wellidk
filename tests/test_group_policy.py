@@ -2,6 +2,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+
+from app.services import group_policy
 from telegram import Chat, ChatMember
 
 from app.config import Settings
@@ -9,6 +11,13 @@ from app.database.models import Base
 from app.database.session import create_database
 from app.modules.community.handlers import _flood_events, _repeat_events, process_group_message
 from app.services.group_policy import DEFAULT_POLICY, GroupPolicyRepository
+
+
+@pytest.fixture(autouse=True)
+def clear_group_policy_cache():
+    group_policy._POLICY_CACHE.clear()
+    yield
+    group_policy._POLICY_CACHE.clear()
 
 
 @pytest.fixture
@@ -91,7 +100,11 @@ async def test_link_lock_deletes_only_non_admin_unapproved_messages(group_data):
     ]
     bot = SimpleNamespace(
         id=99,
-        get_chat_member=AsyncMock(side_effect=members),
+        get_chat_administrators=AsyncMock(return_value=[
+            SimpleNamespace(user=SimpleNamespace(id=22), status=ChatMember.MEMBER),
+            SimpleNamespace(user=SimpleNamespace(id=10), status=ChatMember.OWNER),
+            SimpleNamespace(user=SimpleNamespace(id=99), status=ChatMember.ADMINISTRATOR, can_delete_messages=True),
+        ]),
     )
     context = SimpleNamespace(
         bot=bot,
@@ -164,13 +177,11 @@ async def test_commands_lock_can_delete_command_updates(group_data):
     )
     bot = SimpleNamespace(
         id=99,
-        get_chat_member=AsyncMock(
-            side_effect=[
-                SimpleNamespace(status=ChatMember.MEMBER),
-                SimpleNamespace(status=ChatMember.OWNER),
-                SimpleNamespace(status=ChatMember.ADMINISTRATOR, can_delete_messages=True),
-            ]
-        ),
+        get_chat_administrators=AsyncMock(return_value=[
+            SimpleNamespace(user=SimpleNamespace(id=22), status=ChatMember.MEMBER),
+            SimpleNamespace(user=SimpleNamespace(id=10), status=ChatMember.OWNER),
+            SimpleNamespace(user=SimpleNamespace(id=99), status=ChatMember.ADMINISTRATOR, can_delete_messages=True),
+        ]),
     )
     context = SimpleNamespace(
         bot=bot,
@@ -216,7 +227,11 @@ async def test_repeated_message_detection_requires_opt_in_and_threshold(group_da
     context = SimpleNamespace(
         bot=SimpleNamespace(
             id=99,
-            get_chat_member=AsyncMock(side_effect=[member, owner, bot_admin] * 3),
+            get_chat_administrators=AsyncMock(return_value=[
+                SimpleNamespace(user=SimpleNamespace(id=22), status=ChatMember.MEMBER),
+                SimpleNamespace(user=SimpleNamespace(id=10), status=ChatMember.OWNER),
+                SimpleNamespace(user=SimpleNamespace(id=99), status=ChatMember.ADMINISTRATOR, can_delete_messages=True),
+            ]),
         ),
         application=SimpleNamespace(
             bot_data={
@@ -261,13 +276,10 @@ async def test_bot_lock_can_delete_bot_messages_even_if_bot_is_admin(group_data)
     context = SimpleNamespace(
         bot=SimpleNamespace(
             id=99,
-            get_chat_member=AsyncMock(
-                side_effect=[
-                    SimpleNamespace(status=ChatMember.ADMINISTRATOR),
-                    SimpleNamespace(status=ChatMember.OWNER),
-                    SimpleNamespace(status=ChatMember.ADMINISTRATOR, can_delete_messages=True),
-                ]
-            ),
+            get_chat_administrators=AsyncMock(return_value=[
+                SimpleNamespace(user=SimpleNamespace(id=10), status=ChatMember.OWNER),
+                SimpleNamespace(user=SimpleNamespace(id=99), status=ChatMember.ADMINISTRATOR, can_delete_messages=True),
+            ]),
         ),
         application=SimpleNamespace(
             bot_data={
