@@ -14,7 +14,7 @@ from app.modules.games.handlers import (
     wordseek_command,
     wordseek_text_handler,
 )
-from app.services.group_policy import GroupPolicyRepository
+from app.services import group_policy
 
 
 @pytest.fixture
@@ -62,9 +62,9 @@ async def test_wordseek_toggle_is_group_scoped_and_persistent(wordseek_group_con
     assert await _wordseek_enabled(second_group, context) is True
     first_group.effective_message.reply_text.assert_awaited_once()
 
-    # The setting is stored in the database, not only in process memory.
-    GroupPolicyRepository._unused = None
-    context.application.bot_data["sessions"].expire_all if False else None
+    # Drop the in-process cache and confirm the value is recovered from storage.
+    group_policy._POLICY_CACHE.pop(-1001, None)
+    assert await _wordseek_enabled(first_group, context) is False
     await wordon_command(first_group, context)
     assert await _wordseek_enabled(first_group, context) is True
 
