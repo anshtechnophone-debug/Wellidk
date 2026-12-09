@@ -404,10 +404,6 @@ class MusicPlugin:
                 if member is not None:
                     return member
 
-                member = await self.calls.ensure_member(chat_id, preferred_client=client)
-                if member is not None:
-                    return member
-
                 # Revoke this private invite in finally after the account has joined.
                 # Avoid one-use/short-expiry constraints during Telegram's join handshake.
                 invite = await self.bot.create_chat_invite_link(
