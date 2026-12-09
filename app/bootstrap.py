@@ -137,6 +137,8 @@ from app.modules.games.handlers import (
     new6_command,
     wordseek_text_handler,
     wordstate_command,
+    wordoff_command,
+    wordon_command,
 )
 from app.modules.moderation.bot_admins import admin_command, unadmin_command, botadminlist_command, demote_command, pin_command
 from app.modules.moderation.handlers import (
@@ -518,6 +520,8 @@ def _register_general(application: Application) -> None:
         ("wordcancel", wordcancel_command),
         ("wordrank", wordrank_command),
         ("wordstate", wordstate_command),
+        ("wordoff", wordoff_command),
+        ("wordon", wordon_command),
         ("rules", rules_command),
         ("setrules", setrules_command),
         ("save", save_command),
