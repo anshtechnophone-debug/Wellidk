@@ -17,6 +17,13 @@ from app.modules.games.handlers import (
 from app.services import group_policy
 
 
+@pytest.fixture(autouse=True)
+def clear_group_policy_cache():
+    group_policy._POLICY_CACHE.clear()
+    yield
+    group_policy._POLICY_CACHE.clear()
+
+
 @pytest.fixture
 async def wordseek_group_context(tmp_path):
     engine, sessions = create_database(f"sqlite+aiosqlite:///{tmp_path / 'wordseek-policy.db'}")
