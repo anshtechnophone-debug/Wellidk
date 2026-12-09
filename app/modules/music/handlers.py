@@ -399,13 +399,36 @@ class MusicPlugin:
         for client in available:
             invite = None
             try:
-                # Existing membership is checked first; no invite is created unless needed.
+                # Check membership first. If the account is banned, clear that ban
+                # through the bot's admin privileges before issuing a fresh invite.
                 member = await self.calls.ensure_member(chat_id, preferred_client=client)
                 if member is not None:
                     return member
 
-                # Revoke this private invite in finally after the account has joined.
-                # Avoid one-use/short-expiry constraints during Telegram's join handshake.
+                player_user = await client.get_me()
+                try:
+                    await self.bot.unban_chat_member(
+                        chat_id,
+                        int(player_user.id),
+                        only_if_banned=True,
+                    )
+                    log.info(
+                        "Checked/cleared any group ban for voice player %s in %s",
+                        int(player_user.id), chat_id,
+                    )
+                except Exception as exc:
+                    log.warning(
+                        "XYRON could not clear a possible ban for voice player %s "
+                        "in group %s: %s",
+                        int(player_user.id), chat_id, type(exc).__name__,
+                    )
+                    raise RuntimeError(
+                        "XYRON could not unban the voice-player account. "
+                        "Make sure XYRON is an administrator with permission to ban users."
+                    ) from exc
+
+                # Create a fresh invite only after clearing any existing ban.
+                # Revoke it in finally once the join attempt has completed.
                 invite = await self.bot.create_chat_invite_link(
                     chat_id,
                     name="XYRON Music voice player",
@@ -462,9 +485,11 @@ class MusicPlugin:
                 f"No voice-player account could join this group. Telegram is rate-limiting "
                 f"the available accounts; retry in about {min(waits)} seconds."
             )
+        detail = ", ".join(failures) if failures else "no eligible account"
         raise RuntimeError(
-            "No voice-player account could join this group. Check that the bot can invite "
-            "members and that the connected player accounts are allowed to access the group."
+            "No voice-player account could join this group. "
+            f"Last join attempts: {detail}. Check XYRON's invite/unban permissions "
+            "and whether Telegram allows these accounts to access the group."
         )
 
     @staticmethod
