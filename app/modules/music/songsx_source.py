@@ -413,17 +413,57 @@ class SongsxSource:
         """
         try:
             # Never trust an old FIFO-era cache file as a complete source.
-            # Download to a unique temporary path, then atomically publish it.
-            temporary.unlink(missing_ok=True)
-            downloaded = await client.download_media(
-                audio_message, file=str(temporary)
-            )
-            if (
-                not downloaded
-                or not temporary.is_file()
-                or temporary.stat().st_size < 10_000
+            # Telegram media downloads can fail transiently during DC migration
+            # or when a file reference expires. Retry once with a freshly fetched
+            # message so Telethon receives an up-to-date file reference.
+            last_error = None
+            for attempt in range(2):
+                temporary.unlink(missing_ok=True)
+                try:
+                    downloaded = await client.download_media(
+                        audio_message, file=str(temporary)
+                    )
+                    if (
+                        not downloaded
+                        or not temporary.is_file()
+                        or temporary.stat().st_size < 10_000
+                    ):
+                        raise RuntimeError(
+                            "Telegram returned an incomplete audio download."
+                        )
+                    break
+                except FloodWaitError:
+                    raise
+                except Exception as exc:
+                    last_error = exc
+                    temporary.unlink(missing_ok=True)
+                    if attempt:
+                        raise
+                    log.warning(
+                        "Telegram music download failed on attempt 1; refreshing "
+                        "the media message and retrying (%s)",
+                        type(exc).__name__,
+                        exc_info=True,
+                    )
+                    try:
+                        peer_id = getattr(audio_message, "peer_id", None)
+                        message_id = getattr(audio_message, "id", None)
+                        if peer_id is not None and message_id is not None:
+                            refreshed = await client.get_messages(
+                                peer_id, ids=message_id
+                            )
+                            if refreshed and self._is_audio(refreshed):
+                                audio_message = refreshed
+                    except Exception:
+                        log.debug(
+                            "Could not refresh the Songsx audio message before retry",
+                            exc_info=True,
+                        )
+                    await asyncio.sleep(1)
+            if last_error is not None and (
+                not temporary.is_file() or temporary.stat().st_size < 10_000
             ):
-                raise RuntimeError("Telegram returned an incomplete audio download.")
+                raise last_error
             temporary.replace(destination)
 
             record = {
