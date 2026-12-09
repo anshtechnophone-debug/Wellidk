@@ -404,23 +404,14 @@ class MusicPlugin:
                 if member is not None:
                     return member
 
-                player = await client.get_me()
-                try:
-                    await self.bot.add_chat_member(chat_id=chat_id, user_id=player.id)
-                except Exception as exc:
-                    log.info(
-                        "Bot API could not add voice player %s to group %s; checking membership: %s",
-                        player.id, chat_id, exc,
-                    )
-
                 member = await self.calls.ensure_member(chat_id, preferred_client=client)
                 if member is not None:
                     return member
 
+                # Revoke this private invite in finally after the account has joined.
+                # Avoid one-use/short-expiry constraints during Telegram's join handshake.
                 invite = await self.bot.create_chat_invite_link(
                     chat_id,
-                    member_limit=1,
-                    expire_date=datetime.now(timezone.utc) + timedelta(minutes=5),
                     name="XYRON Music voice player",
                 )
                 member = await self.calls.ensure_member(
@@ -439,8 +430,14 @@ class MusicPlugin:
                 )
                 await self.calls.release_slot(chat_id)
                 failures.append(f"FloodWait {wait_seconds}s")
-            except InviteHashExpiredError:
-                log.warning("Temporary music invite expired for group %s; rotating account", chat_id)
+            except InviteHashExpiredError as exc:
+                log.warning(
+                    "Telegram rejected the temporary music invite for group %s "
+                    "(account=%s): %s",
+                    chat_id,
+                    getattr(client, "_xyron_account_id", "unknown"),
+                    str(exc),
+                )
                 await self.calls.release_slot(chat_id)
                 failures.append("invite expired")
             except Exception as exc:
