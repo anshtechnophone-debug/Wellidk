@@ -134,6 +134,8 @@ COMMANDS = (
     CommandInfo("wordcancel", "Cancel your active Word Seek game", "/wordcancel", "Word Games"),
     CommandInfo("wordrank", "Show this chat's Word Seek leaderboard", "/wordrank", "Leaderboards"),
     CommandInfo("wordstate", "Show your personal WordSeek rank and points", "/wordstate", "Word Games"),
+    CommandInfo("wordoff", "Disable WordSeek in this group (primary owner only)", "/wordoff", "Word Games", owner_only=True),
+    CommandInfo("wordon", "Enable WordSeek in this group (primary owner only)", "/wordon", "Word Games", owner_only=True),
     CommandInfo("family", "Show your global Family Life profile", "/family", "Family Life"),
     CommandInfo("familytree", "Show your Family Life connections", "/familytree", "Family Life"),
     CommandInfo("familytop", "Show the global Family Life leaderboard ranked by couple protection points", "/familytop", "Family Life"),
