@@ -16,15 +16,57 @@ logger = logging.getLogger(__name__)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 from app.modules.games.wordseek import WordGameError, WordSeekRepository
+from app.services.group_policy import GroupPolicyRepository
 
 
 def _games(context: ContextTypes.DEFAULT_TYPE) -> WordSeekRepository:
     return WordSeekRepository(context.application.bot_data["sessions"])
 
 
+async def _wordseek_enabled(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    chat = update.effective_chat
+    if not chat or chat.type not in ("group", "supergroup"):
+        return True
+    sessions = context.application.bot_data.get("sessions")
+    if sessions is None:
+        return True
+    policy = await GroupPolicyRepository(sessions).get(chat.id)
+    return policy.get("wordseek_enabled", True) is not False
+
+
+async def wordoff_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message, chat, user = update.effective_message, update.effective_chat, update.effective_user
+    settings = context.application.bot_data.get("settings")
+    if (
+        not message or not chat or not user
+        or chat.type not in ("group", "supergroup")
+        or not settings or not settings.is_owner(user.id)
+    ):
+        return
+    await GroupPolicyRepository(context.application.bot_data["sessions"]).set_value(
+        chat.id, "wordseek_enabled", False
+    )
+    await message.reply_text("WordSeek is now disabled in this group.")
+
+
+async def wordon_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message, chat, user = update.effective_message, update.effective_chat, update.effective_user
+    settings = context.application.bot_data.get("settings")
+    if (
+        not message or not chat or not user
+        or chat.type not in ("group", "supergroup")
+        or not settings or not settings.is_owner(user.id)
+    ):
+        return
+    await GroupPolicyRepository(context.application.bot_data["sessions"]).set_value(
+        chat.id, "wordseek_enabled", True
+    )
+    await message.reply_text("WordSeek is now enabled in this group.")
+
+
 async def _start(update: Update, context: ContextTypes.DEFAULT_TYPE, length: int) -> None:
     message, chat, user = update.effective_message, update.effective_chat, update.effective_user
-    if not message or not chat or not user:
+    if not message or not chat or not user or not await _wordseek_enabled(update, context):
         return
     try:
         game = await _games(context).start(chat.id, user.id, length)
@@ -39,6 +81,8 @@ async def _start(update: Update, context: ContextTypes.DEFAULT_TYPE, length: int
 
 
 async def wordseek_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await _wordseek_enabled(update, context):
+        return
     if len(context.args) > 1:
         await update.effective_message.reply_text("Usage: /wordseek [4|5|6]")
         return
@@ -187,7 +231,7 @@ async def _send_wordseek_keyboard_fallback(
 
 async def _submit_guess(update: Update, context: ContextTypes.DEFAULT_TYPE, value: str) -> None:
     message, chat, user = update.effective_message, update.effective_chat, update.effective_user
-    if not message or not chat or not user:
+    if not message or not chat or not user or not await _wordseek_enabled(update, context):
         return
     try:
         result = await _games(context).guess(chat.id, user.id, value)
@@ -228,6 +272,8 @@ async def _submit_guess(update: Update, context: ContextTypes.DEFAULT_TYPE, valu
 
 
 async def guess_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await _wordseek_enabled(update, context):
+        return
     if len(context.args) != 1:
         await update.effective_message.reply_text("Usage: /guess <word>")
         return
@@ -235,6 +281,8 @@ async def guess_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def wordseek_text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await _wordseek_enabled(update, context):
+        return
     message = update.effective_message
     if not message or not message.text or message.text.startswith("/"):
         return
@@ -245,7 +293,7 @@ async def wordseek_text_handler(update: Update, context: ContextTypes.DEFAULT_TY
 
 async def wordcancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message, chat, user = update.effective_message, update.effective_chat, update.effective_user
-    if not message or not chat or not user:
+    if not message or not chat or not user or not await _wordseek_enabled(update, context):
         return
     is_admin = False
     if chat.type in ("group", "supergroup"):
@@ -500,6 +548,8 @@ async def _send_wordrank(target, context, period="all", scope="chat", length=4):
 
 
 async def wordstate_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await _wordseek_enabled(update, context):
+        return
     message, chat, user = update.effective_message, update.effective_chat, update.effective_user
     if not message or not chat or not user:
         return
@@ -516,12 +566,17 @@ async def wordstate_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 
 async def wordrank_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await _wordseek_enabled(update, context):
+        return
     await _send_wordrank(update.effective_message, context)
 
 
 async def wordrank_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     if not query or not query.data:
+        return
+    if not await _wordseek_enabled(update, context):
+        await query.answer()
         return
     await query.answer()
     parts = query.data.split(":")
