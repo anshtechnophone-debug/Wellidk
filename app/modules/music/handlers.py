@@ -1689,11 +1689,13 @@ class MusicPlugin:
                 pass
 
     async def add_account_command(self, update, context):
+        if not await self._music_enabled_for_update(update): return
         if update.effective_chat.type != Chat.PRIVATE:
             return await update.effective_message.reply_text("For account security, use /addaccount in XYRON's private chat.")
         await self.accounts.handle_add_account(update, context)
 
     async def cancel_account_command(self, update, context):
+        if not await self._music_enabled_for_update(update): return
         if update.effective_chat.type != Chat.PRIVATE:
             return await update.effective_message.reply_text(
                 "For account security, use /cancelaccount in XYRON's private chat."
@@ -1701,11 +1703,13 @@ class MusicPlugin:
         await self.accounts.handle_cancel_account(update, context)
 
     async def myid_command(self, update, context):
+        if not await self._music_enabled_for_update(update): return
         user = update.effective_user
         if user:
             await update.effective_message.reply_text(f"Your Telegram user ID: <code>{user.id}</code>", parse_mode="HTML")
 
     async def accounts_command(self, update, context):
+        if not await self._music_enabled_for_update(update): return
         if update.effective_chat.type != Chat.PRIVATE:
             return await update.effective_message.reply_text("Use /accounts in XYRON's private chat.")
         await self.accounts.handle_accounts(update, context)
