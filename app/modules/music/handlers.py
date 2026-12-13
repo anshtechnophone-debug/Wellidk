@@ -172,11 +172,43 @@ class MusicPlugin:
         chat = update.effective_chat
         return bool(chat and (chat.type == Chat.PRIVATE or self.is_music_enabled(chat.id)))
 
-    async def _set_music_command(self, update: Update, enabled: bool) -> None:
-        chat, user = update.effective_chat, update.effective_user
-        if not chat or chat.type not in {Chat.GROUP, Chat.SUPERGROUP} or not user or int(user.id) != self.owner_id:
+    async def _set_music_command(
+        self,
+        update: Update,
+        enabled: bool,
+        context: ContextTypes.DEFAULT_TYPE,
+    ) -> None:
+        user = update.effective_user
+        if not user or int(user.id) != self.owner_id:
             return
-        chat_id = int(chat.id)
+
+        # An explicit group ID lets the owner manage a group's music switch
+        # from a DM or another chat. Without an argument, use the current group.
+        args = context.args or []
+        if args:
+            if len(args) != 1:
+                if update.effective_message:
+                    await update.effective_message.reply_text(
+                        "Usage: /offmusic [group_id]" if not enabled
+                        else "Usage: /onmusic [group_id]"
+                    )
+                return
+            try:
+                chat_id = int(args[0])
+            except (TypeError, ValueError):
+                chat_id = 0
+            if chat_id >= 0:
+                if update.effective_message:
+                    await update.effective_message.reply_text(
+                        "Please provide a valid negative Telegram group ID."
+                    )
+                return
+        else:
+            chat = update.effective_chat
+            if not chat or chat.type not in {Chat.GROUP, Chat.SUPERGROUP}:
+                return
+            chat_id = int(chat.id)
+
         async with self._chat_settings_lock:
             if enabled:
                 self.disabled_chats.discard(chat_id)
@@ -203,10 +235,10 @@ class MusicPlugin:
                 log.debug("Could not update player card after disabling music", exc_info=True)
 
     async def offmusic_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        await self._set_music_command(update, enabled=False)
+        await self._set_music_command(update, enabled=False, context=context)
 
     async def onmusic_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        await self._set_music_command(update, enabled=True)
+        await self._set_music_command(update, enabled=True, context=context)
 
     async def _api(self, method: str, payload: dict, photo=None):
         if not self.http or self.http.closed:
