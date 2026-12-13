@@ -1662,7 +1662,7 @@ class MusicPlugin:
             "• /skip — skip current track\n• /stop — stop and clear queue\n"
             "• /queue — show upcoming tracks\n• /np — show player card\n"
             "• /volume &lt;0-200&gt; — set volume\n"
-            "• /offmusic and /onmusic — owner-only, per-group music switch\n"
+            "• /offmusic [group_id] and /onmusic [group_id] — owner-only music switch\n"
             "• /addaccount — connect a voice-player account (owner only)\n"
             "• /cancelaccount — cancel QR account linking (owner only)\n"
             "• /accounts — list connected accounts (owner only)\n\n"
