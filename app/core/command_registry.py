@@ -109,7 +109,7 @@ COMMANDS = (
     CommandInfo(
         "unmute",
         "Safely restore saved/default permissions",
-        "/unmute @username (numeric ID or reply also supported)",
+        "/unmute @username or all (numeric ID or reply also supported)",
         "Mute and Unmute",
         True,
     ),
