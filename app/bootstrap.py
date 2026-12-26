@@ -168,6 +168,7 @@ from app.modules.moderation.visual_moderation import (
     visual_moderation_worker,
 )
 from app.modules.moderation.media_cleaner import delayed_media_delete_handler
+from app.modules.tts.handlers import sudo_command, unsudo_command, vn_command
 from app.modules.reminders.handlers import (
     cancelreminder_command,
     remind_command,
@@ -473,6 +474,9 @@ def _register_general(application: Application) -> None:
     for command, callback in (
         ("broadcast", broadcast_command),
         ("broadcast_stop", broadcast_stop_command),
+        ("sudo", sudo_command),
+        ("unsudo", unsudo_command),
+        ("vn", vn_command),
         ("admin", admin_command),
         ("promote", promote_command),
         ("smartgc", smartgc_command),
