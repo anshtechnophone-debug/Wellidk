@@ -300,6 +300,15 @@ class BotAdmin(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=lambda: datetime.now(UTC))
 
 
+class SudoUser(Base):
+    """Global, persistent users explicitly granted XYRON sudo access by its owner."""
+    __tablename__ = "sudo_users"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    granted_by: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=lambda: datetime.now(UTC))
+
+
 class FamilyRelationship(Base):
     """Global, permanent directed family edge; every relationship is stored reciprocally."""
     __tablename__ = "family_relationships"
