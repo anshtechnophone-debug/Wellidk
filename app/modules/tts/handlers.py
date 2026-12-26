@@ -10,7 +10,7 @@ from pathlib import Path
 
 import edge_tts
 from sqlalchemy.exc import SQLAlchemyError
-from telegram import ChatAction, InputFile, Update
+from telegram import InputFile, Update
 from telegram.ext import ContextTypes
 
 from app.database.models import SudoUser
@@ -145,7 +145,7 @@ async def vn_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
     semaphore = context.application.bot_data.setdefault("_xyron_tts_semaphore", asyncio.Semaphore(2))
     try:
-        await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.RECORD_VOICE)
+        await context.bot.send_chat_action(chat_id=chat.id, action="record_voice")
         with tempfile.TemporaryDirectory(prefix="xyron-tts-") as directory:
             audio_path = Path(directory) / "xyron-hindi-voice.mp3"
             async with semaphore:
