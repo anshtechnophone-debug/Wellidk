@@ -81,6 +81,8 @@ COMMANDS = (
         True,
     ),
     CommandInfo("kickme", "Remove yourself from this group", "/kickme", "Kick and Restrict"),
+    CommandInfo("off", "Disable self-kick in this group (group admins or XYRON owner)", "/off kick me", "Kick and Restrict", admin=True),
+    CommandInfo("on", "Enable self-kick in this group (group admins or XYRON owner)", "/on kick me", "Kick and Restrict", admin=True),
     CommandInfo(
         "mute",
         "Mute permanently or with a duration",
