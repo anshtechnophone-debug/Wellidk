@@ -944,6 +944,13 @@ async def kickme_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await _reply(update, "Use /kickme in a group.")
         return
     try:
+        policy = await _repository(context).get(chat.id)
+        if policy.get("kickme_enabled", True) is False:
+            await _reply(
+                update,
+                "Self-kick (/kickme) is OFF in this group. A group admin can enable it with /on kick me.",
+            )
+            return
         settings: Settings = context.application.bot_data["settings"]
         bot_member = await context.bot.get_chat_member(chat.id, context.bot.id)
         owner_member = await context.bot.get_chat_member(chat.id, settings.owner_id)
