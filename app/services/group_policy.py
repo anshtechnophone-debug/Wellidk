@@ -22,6 +22,7 @@ DEFAULT_POLICY: dict[str, object] = {
     "approved_users": [],
     "welcome": "",
     "goodbye": "",
+    "kickme_enabled": True,
     "antiflood": {
         "enabled": False,
         "threshold": 5,
