@@ -617,16 +617,8 @@ async def visual_media_moderation_handler(
         )
         return
     policy = await GroupPolicyRepository(sessions).get(chat.id)
-    locks = policy.get("locks", [])
-    if message.sticker and (
-        not isinstance(locks, (list, tuple, set)) or "stickers" not in locks
-    ):
-        logger.info(
-            "SMARTGC_VISUAL stage=policy result=skipped reason=stickers_unlocked "
-            "chat_id=%s message_id=%s",
-            chat.id, message.message_id,
-        )
-        return
+    # Smart GC sticker inspection is independent of the normal sticker lock.
+    # An unlocked sticker may still be NSFW and must still be classified.
     smart_gc = policy.get("smart_gc", {})
     enabled = isinstance(smart_gc, dict) and bool(smart_gc.get("enabled"))
     nsfw_enabled = feature_enabled(smart_gc, "nsfw_detection")
@@ -644,7 +636,7 @@ async def visual_media_moderation_handler(
         )
         return
     approved = {int(value) for value in policy.get("approved_users", [])}
-    if exemption_enabled and user.id in approved:
+    if exemption_enabled and user.id in approved and not message.sticker:
         logger.info(
             "SMARTGC_VISUAL stage=policy result=skipped reason=approved_user "
             "chat_id=%s message_id=%s user_id=%s",
