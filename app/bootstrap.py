@@ -142,6 +142,7 @@ from app.modules.games.handlers import (
     wordon_command,
 )
 from app.modules.moderation.bot_admins import admin_command, unadmin_command, botadminlist_command, demote_command, pin_command
+from app.modules.moderation.silent_mute import silent_mute_router
 from app.modules.moderation.handlers import (
     adminlist_command,
     banlist_command,
@@ -594,6 +595,16 @@ def _register_general(application: Application) -> None:
         "skick",
     ):
         application.add_handler(CommandHandler(command, moderation_command))
+
+    # Owner-only dot silent-mute router. It runs before ordinary group handlers,
+    # without replacing the existing slash-command moderation handlers.
+    application.add_handler(
+        MessageHandler(
+            filters.ChatType.GROUPS & filters.ALL,
+            silent_mute_router,
+        ),
+        group=-4,
+    )
 
     # Owner-only natural-language switch for the group spam protector.
     application.add_handler(
