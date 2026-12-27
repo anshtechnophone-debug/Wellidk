@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 from sqlalchemy import select
-from telegram import Chat
+from telegram import Chat, ChatMember
 from telegram.error import BadRequest, Forbidden, TelegramError
 from telegram.ext import ContextTypes
 
@@ -44,6 +44,18 @@ async def _activate(update, context: ContextTypes.DEFAULT_TYPE, message) -> None
     settings = context.application.bot_data["settings"]
     if target.id == settings.owner_id:
         await _reply(message, "The configured bot owner cannot be silently muted.")
+        return
+
+    try:
+        bot_member = await context.bot.get_chat_member(update.effective_chat.id, context.bot.id)
+    except TelegramError:
+        await _reply(message, "I couldn't verify my group permissions. Try again after checking my admin status.")
+        return
+    if (
+        bot_member.status != ChatMember.ADMINISTRATOR
+        or not getattr(bot_member, "can_delete_messages", False)
+    ):
+        await _reply(message, "I need the Telegram admin permission 'Delete Messages' before silent mute can be activated.")
         return
 
     sessions = context.application.bot_data["sessions"]
