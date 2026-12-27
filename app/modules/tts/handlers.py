@@ -143,23 +143,63 @@ async def vn_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await message.reply_text(f"Please keep the text under {MAX_TTS_CHARACTERS} characters.")
         return
 
+    # Try every known Hindi neural voice, with bounded retries for transient
+    # Edge TTS disconnects/rate limits. No external voice is sent to users.
+    voices = (HINDI_VOICE, "hi-IN-SwaraNeural")
+    retry_delays = (1.5, 3.0, 5.0)
     semaphore = context.application.bot_data.setdefault("_xyron_tts_semaphore", asyncio.Semaphore(2))
     try:
         await context.bot.send_chat_action(chat_id=chat.id, action="record_voice")
         with tempfile.TemporaryDirectory(prefix="xyron-tts-") as directory:
             audio_path = Path(directory) / "xyron-hindi-voice.mp3"
-            async with semaphore:
-                communicator = edge_tts.Communicate(
-                    text,
-                    HINDI_VOICE,
-                    rate="-3%",
-                    volume="+0%",
-                    pitch="+0Hz",
-                )
-                await communicator.save(str(audio_path))
+            last_tts_error = None
 
-            if not audio_path.is_file() or audio_path.stat().st_size == 0:
-                raise RuntimeError("The TTS service returned an empty audio file.")
+            async with semaphore:
+                generated = False
+                for voice in voices:
+                    for attempt, delay in enumerate(retry_delays, start=1):
+                        try:
+                            audio_path.unlink(missing_ok=True)
+                            communicator = edge_tts.Communicate(
+                                text,
+                                voice,
+                                rate="-3%",
+                                volume="+0%",
+                                pitch="+0Hz",
+                            )
+                            await asyncio.wait_for(
+                                communicator.save(str(audio_path)),
+                                timeout=45,
+                            )
+                            if not audio_path.is_file() or audio_path.stat().st_size == 0:
+                                raise RuntimeError("The TTS service returned an empty audio file.")
+
+                            logger.info(
+                                "Hindi TTS generated successfully voice=%s attempt=%s",
+                                voice,
+                                attempt,
+                            )
+                            generated = True
+                            break
+                        except Exception as exc:
+                            last_tts_error = exc
+                            logger.warning(
+                                "Hindi TTS attempt failed voice=%s attempt=%s/%s error=%s",
+                                voice,
+                                attempt,
+                                len(retry_delays),
+                                type(exc).__name__,
+                            )
+                            if attempt < len(retry_delays):
+                                await asyncio.sleep(delay)
+                    if generated:
+                        break
+                    logger.warning("Hindi TTS voice exhausted; switching voice=%s", voice)
+
+            if not generated:
+                raise RuntimeError(
+                    f"All Hindi TTS voices failed; last_error={type(last_tts_error).__name__}"
+                ) from last_tts_error
 
             # A reply command attaches the voice note to the original message;
             # otherwise the voice note replies to the /vn command itself.
