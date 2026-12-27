@@ -790,6 +790,40 @@ async def process_group_message(update: Update, context: ContextTypes.DEFAULT_TY
     approved = user.id in set(int(value) for value in policy.get("approved_users", []))
     text = message.text or message.caption or ""
 
+    # Sticker locks are absolute: enforce them before admin/approved-user
+    # exemptions so every incoming sticker is removed while the lock is active.
+    if "stickers" in locks and getattr(message, "sticker", None):
+        try:
+            admins = await get_group_admins(
+                context.bot, context.application.bot_data, chat.id
+            )
+        except GroupAdminLookupError:
+            logger.warning(
+                "Could not verify bot delete permission for sticker lock in chat %s",
+                chat.id,
+            )
+            return
+        bot_member = admins.get(context.bot.id)
+        if bot_member is None or not getattr(bot_member, "can_delete_messages", False):
+            logger.warning(
+                "Sticker lock cannot delete message: bot lacks Delete Messages permission "
+                "chat_id=%s message_id=%s",
+                chat.id, message.message_id,
+            )
+            return
+        try:
+            await message.delete()
+            logger.info(
+                "STICKER_LOCK action=deleted chat_id=%s message_id=%s user_id=%s",
+                chat.id, message.message_id, user.id,
+            )
+        except TelegramError:
+            logger.warning(
+                "STICKER_LOCK action=failed chat_id=%s message_id=%s",
+                chat.id, message.message_id, exc_info=True,
+            )
+        return
+
     # Filters are independent of moderation exemptions and must work for
     # group admins/owners too. Do not let moderation early-returns bypass them.
     if not user.is_bot and text and not text.lstrip().startswith("/"):
