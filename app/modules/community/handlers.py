@@ -436,6 +436,45 @@ async def antiflood_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await _respond(update, str(exc))
 
 
+async def kickme_toggle_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Enable or disable /kickme for this group; only real group admins or XYRON owner."""
+    message, chat, user = update.effective_message, update.effective_chat, update.effective_user
+    if not message or not chat or not user or chat.type not in {Chat.GROUP, Chat.SUPERGROUP}:
+        await _respond(update, "Use /off kick me or /on kick me inside a group.")
+        return
+
+    command_name = (message.text or "").lstrip("/").split("@", 1)[0].split(maxsplit=1)[0].casefold()
+    enabled = command_name == "on"
+    feature = " ".join(context.args).casefold().strip()
+    if feature not in {"kick me", "kickme"}:
+        await _respond(update, "Usage: /off kick me or /on kick me")
+        return
+
+    settings: Settings = context.application.bot_data["settings"]
+    authorized = settings.is_owner(user.id)
+    if not authorized:
+        try:
+            admins = await get_group_admins(context.bot, context.application.bot_data, chat.id)
+        except GroupAdminLookupError:
+            await _respond(update, "XYRON couldn't verify this group's administrators. Please try again.")
+            return
+        actor = admins.get(user.id)
+        authorized = actor is not None and actor.status in {
+            ChatMember.ADMINISTRATOR, ChatMember.OWNER
+        }
+    if not authorized:
+        await _respond(update, "Only this group's Telegram owner/admins or the XYRON bot owner can change this setting.")
+        return
+
+    await _repository(context).set_value(chat.id, "kickme_enabled", enabled)
+    await _respond(
+        update,
+        "Self-kick (/kickme) is ON. Members can remove themselves."
+        if enabled
+        else "Self-kick (/kickme) is OFF. XYRON will not remove anyone who uses /kickme.",
+    )
+
+
 async def spamprotector_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Owner-only, persistent per-group spam protector switch."""
     user, chat = update.effective_user, update.effective_chat
