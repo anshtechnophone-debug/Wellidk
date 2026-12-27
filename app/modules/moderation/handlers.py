@@ -29,6 +29,7 @@ from app.database.models import GlobalUser, Group, KnownUser, ModerationEvent
 from app.services.group_history import GroupMessage
 from app.services.activity_log import ActivityLogRepository
 from app.services.moderation import ModerationRepository
+from app.services.group_policy import GroupPolicyRepository
 from app.core.telegram_format import user_mention
 
 logger = logging.getLogger(__name__)
@@ -944,7 +945,7 @@ async def kickme_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await _reply(update, "Use /kickme in a group.")
         return
     try:
-        policy = await _repository(context).get(chat.id)
+        policy = await GroupPolicyRepository(context.application.bot_data["sessions"]).get(chat.id)
         if policy.get("kickme_enabled", True) is False:
             await _reply(
                 update,
