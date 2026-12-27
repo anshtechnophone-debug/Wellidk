@@ -67,6 +67,7 @@ from app.modules.community.reset import reset_leaderboard_command
 from app.modules.community.giveaway import giveaway_callback_handler, giveaway_text_handler, global_giveaway_dm_command
 from app.modules.community.handlers import (
     antiflood_command,
+    kickme_toggle_command,
     spamprotector_command,
     plain_spamprotector_command,
     approve_command,
@@ -539,6 +540,8 @@ def _register_general(application: Application) -> None:
         ("locks", locks_command),
         ("antiflood", antiflood_command),
         ("spamprotector", spamprotector_command),
+        ("off", kickme_toggle_command),
+        ("on", kickme_toggle_command),
         ("approve", approve_command),
         ("unapprove", unapprove_command),
         ("setwelcome", setwelcome_command),
