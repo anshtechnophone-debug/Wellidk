@@ -291,6 +291,19 @@ class AppealRecord(Base):
     reviewed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
 
+class SilentMute(Base):
+    """Per-group silent message deletion controlled only by the primary bot owner."""
+    __tablename__ = "silent_mutes"
+    __table_args__ = (Index("ix_silent_mutes_group_user", "chat_id", "user_id"),)
+
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    created_by: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=lambda: datetime.now(UTC)
+    )
+
+
 class BotAdmin(Base):
     """Users trusted by XYRON itself, independent of Telegram group roles."""
     __tablename__ = "bot_admins"
